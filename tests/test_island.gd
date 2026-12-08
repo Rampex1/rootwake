@@ -14,6 +14,14 @@ func check(ok: bool, msg: String) -> void:
 		printerr("FAIL: ", msg)
 
 
+func _imps(m: MapData) -> Array:
+	var out := []
+	for c in m.improvements:
+		var i = m.improvements[c]
+		out.append([c, i.kind, i.state, i.turn])
+	return out
+
+
 func _init() -> void:
 	for c in Hex.spiral(Vector2i.ZERO, 6):
 		check(Hex.from_world(Hex.to_world(c)) == c, "world round-trip %s" % c)
@@ -39,10 +47,27 @@ func _init() -> void:
 	for seed in 30:
 		var a := MapData.generate(seed, 9)
 		var b := MapData.generate(seed, 9)
-		check(a.terrain == b.terrain and a.surface == b.surface and a._height == b._height and a.rivers.edges == b.rivers.edges,
+		check(a.terrain == b.terrain and a.surface == b.surface and a._height == b._height and a.rivers.edges == b.rivers.edges
+			and _imps(a) == _imps(b),
 			"MapData deterministic (seed %d)" % seed)
 		check(a.terrain == Island.generate(seed, 9), "MapData terrain = Island (seed %d)" % seed)
-		check(a.surface.size() == a.terrain.size() and a.improvements.is_empty(), "MapData defaults (seed %d)" % seed)
+		check(a.surface.size() == a.terrain.size(), "every hex has a surface (seed %d)" % seed)
+		# settlements: allowed terrain, ground under each, a coastal village with adjacent farms
+		var villages := 0
+		for c in a.improvements:
+			var imp = a.improvements[c]
+			check(a.terrain[c] in MapData.ALLOWED[imp.kind], "improvement on allowed terrain %s (seed %d)" % [c, seed])
+			check(a.surface[c] == MapData.GROUND[imp.kind], "ground under improvement %s (seed %d)" % [c, seed])
+			if imp.kind == MapData.Kind.VILLAGE and imp.state == MapData.State.COMPLETE:
+				villages += 1
+				check(Hex.neighbors(c).any(func(n): return a.terrain.get(n, Island.T.OCEAN) == Island.T.OCEAN), "village is coastal (seed %d)" % seed)
+			if imp.kind == MapData.Kind.FARM and imp.state == MapData.State.COMPLETE:
+				check(Hex.neighbors(c).any(func(n): return a.improvements.has(n) and a.improvements[n].kind == MapData.Kind.VILLAGE),
+					"farm next to a village (seed %d)" % seed)
+		check(villages == 1, "one complete village (seed %d)" % seed)
+		for c in a.surface:
+			if not a.improvements.has(c):
+				check(a.surface[c] == MapData.Surface.NATURAL, "unimproved hexes are NATURAL (seed %d)" % seed)
 		for c in Hex.spiral(Vector2i.ZERO, MapData.HEIGHT_RADIUS):
 			var t: int = a.terrain.get(c, Island.T.OCEAN)
 			var h := a.base_height(c)
@@ -121,6 +146,16 @@ func _init() -> void:
 			check(r.touches(c) == any, "touches matches edges")
 	print("rivers: %d of 30 seeds have rivers, %.1f paths per seed" % [with_rivers, n_paths / 30.0])
 	check(with_rivers >= 27, "at least 1 river on >= 27 of 30 seeds")
+
+	# an all-forest map has no coastal meadow: no village, nothing else, no errors
+	var wood := MapData.new()
+	wood.seed = 1
+	wood.radius = 3
+	for c in Hex.spiral(Vector2i.ZERO, 3):
+		wood.terrain[c] = Island.T.FOREST
+		wood.surface[c] = MapData.Surface.NATURAL
+	MapData.Settlements.fill(wood)
+	check(wood.improvements.is_empty(), "all-forest map gets no settlements")
 
 	print("tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)

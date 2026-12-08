@@ -7,6 +7,7 @@ const MapData = preload("res://scripts/map_data.gd")  # self, for typed static r
 const Hex = preload("res://scripts/hex.gd")
 const Island = preload("res://scripts/island.gd")
 const Rivers = preload("res://scripts/rivers.gd")
+const Settlements = preload("res://scripts/settlements.gd")
 const T = Island.T
 
 enum Surface { NATURAL, DIRT, FARMLAND, CLEARED, SCARRED }
@@ -66,7 +67,20 @@ static func generate(seed: int, radius: int) -> MapData:
 		m.surface[c] = Surface.NATURAL
 	m._compute_heights()
 	Rivers.fill(m)
+	Settlements.fill(m)
 	return m
+
+
+## Where each improvement may stand, and the ground it leaves.
+const ALLOWED := {Kind.VILLAGE: [T.MEADOW, T.BEACH], Kind.FARM: [T.MEADOW, T.HILLS], Kind.LUMBER_CAMP: [T.FOREST]}
+const GROUND := {Kind.VILLAGE: Surface.DIRT, Kind.FARM: Surface.FARMLAND, Kind.LUMBER_CAMP: Surface.CLEARED}
+
+
+## Places an improvement and sets the ground under it. Game code calls board.refresh(c) afterwards.
+func set_improvement(c: Vector2i, imp: Improvement) -> void:
+	assert(terrain.get(c, T.OCEAN) in ALLOWED[imp.kind], "improvement %d not allowed on %s" % [imp.kind, c])
+	improvements[c] = imp
+	surface[c] = GROUND[imp.kind]
 
 
 ## Height of a hex before relief and noise. Same source for mesh and rivers.

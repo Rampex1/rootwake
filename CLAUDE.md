@@ -20,11 +20,13 @@ mechanics wholesale from any existing game.
 - `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0; corner keys `Vector3i(q, r, 0=N|1=S)`, edge keys `Vector3i(q, r, d<3)`
 - `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
 - `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth. Pure data.
+- `scripts/settlements.gd`: demo village, farms, lumber camp, construction site, ruin (`MapData.set_improvement` checks the terrain and sets the ground). Pure data.
 - `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.
 - `scripts/terrain_mesh.gd`: continuous heightfield mesh; `height_at`, `look_owner`, `ray`
 - `shaders/ground.gdshader`: painted terrain layers (blended per hex), grid, hover/select tint
 - `scripts/assets.gd`: asset catalog; ground layers → `Texture2DArray`; KayKit models → merged meshes. Sources and licenses: `assets/LICENSES.md`
+- `scripts/improvement_view.gd`: buildings per improved hex in fixed slots (checked against neighbors' terrain, shoreline, rivers); `place()` is pure and tested
 - `scripts/scatter.gd`: trees, bushes, rocks per hex as chunked MultiMeshes; `plan(map, terrain, c)` is pure and tested
 - `tools/paint_ground.gd`: bakes the procedural ground textures (rerun after editing it, then `--import`)
 - `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field

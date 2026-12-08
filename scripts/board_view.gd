@@ -1,5 +1,5 @@
 extends Node3D
-## Renders MapData: continuous terrain, scattered vegetation, hex grid, hover/select. Owns no game rules and never
+## Renders MapData: continuous terrain, vegetation, rivers, improvements, hex grid, hover/select. Owns no game rules and never
 ## writes MapData. Picking uses the true hex grid (the grid lines the player sees).
 
 const Hex = preload("res://scripts/hex.gd")
@@ -9,6 +9,7 @@ const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
 const Assets = preload("res://scripts/assets.gd")
 const Scatter = preload("res://scripts/scatter.gd")
 const RiverView = preload("res://scripts/river_view.gd")
+const ImprovementView = preload("res://scripts/improvement_view.gd")
 const T = Island.T
 
 const NONE := Vector2i(9999, 9999)  # "no hex" for the hover/select shader globals
@@ -34,6 +35,7 @@ var _ground: MeshInstance3D
 var _mat := ShaderMaterial.new()
 var scatter := Scatter.new()
 var river_view := RiverView.new()
+var improvement_view := ImprovementView.new()
 
 
 func _init() -> void:
@@ -49,6 +51,7 @@ func _init() -> void:
 	add_child(_ground)
 	add_child(scatter)
 	add_child(river_view)
+	add_child(improvement_view)
 
 
 func build(m: MapData) -> void:
@@ -67,6 +70,9 @@ func build(m: MapData) -> void:
 	var t1 := Time.get_ticks_usec()
 	scatter.build(m, terrain)
 	terrain.stage_ms["scatter"] = (Time.get_ticks_usec() - t1) / 1000.0
+	var t2 := Time.get_ticks_usec()
+	improvement_view.build(m, terrain)
+	terrain.stage_ms["improvements"] = (Time.get_ticks_usec() - t2) / 1000.0
 	set_hover(null)
 	set_selected(null)
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
@@ -96,6 +102,7 @@ func refresh(c: Vector2i) -> void:
 		_write_layer(c)
 		_layers_tex.update(surface_image)
 	scatter.refresh(c)
+	improvement_view.refresh(c)
 
 
 func set_grid(on: bool) -> void:

@@ -7,6 +7,7 @@ const Island = preload("res://scripts/island.gd")
 const MapData = preload("res://scripts/map_data.gd")
 const BoardView = preload("res://scripts/board_view.gd")
 const Scatter = preload("res://scripts/scatter.gd")
+const Improvements = preload("res://scripts/improvement_view.gd")
 const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
 const T = Island.T
 
@@ -96,12 +97,13 @@ func _init() -> void:
 	# layer texture: one texel per hex
 	for c in map.terrain:
 		var layer := int(round(board.surface_image.get_pixel(c.x + 12, c.y + 12).r * 255.0))
-		check(layer == BoardView.TERRAIN_LAYER[map.terrain[c]], "layer texel %s" % c)
+		var want: int = BoardView.SURFACE_LAYER[map.surface[c]] if BoardView.SURFACE_LAYER.has(map.surface[c]) else BoardView.TERRAIN_LAYER[map.terrain[c]]
+		check(layer == want, "layer texel %s" % c)
 
 	# refresh: one hex's layer changes, nothing else, and the mesh is not rebuilt
 	var c := Vector2i(0, 0)
 	for h in map.terrain:
-		if map.terrain[h] == T.MEADOW:
+		if map.terrain[h] == T.MEADOW and not map.improvements.has(h):
 			c = h
 			break
 	var before: PackedByteArray = board.surface_image.get_data()
@@ -183,6 +185,38 @@ func _init() -> void:
 	print("rivers: %d water points checked" % river_pts)
 	check(river_bad == 0, "%d river points rise downstream or lie above the carved ground" % river_bad)
 	check(bad == 0, "%d props in a river channel, off their hex's drawn terrain or below the shoreline" % bad)
+
+	# improvement refresh: only that hex's node is replaced
+	var iv = board.improvement_view
+	check(iv.nodes.size() == map.improvements.size(), "one node per improvement")
+	var before_nodes: Dictionary = iv.nodes.duplicate()
+	var vc: Vector2i = map.improvements.keys()[0]
+	map.improvements[vc].state = MapData.State.RUINED
+	board.refresh(vc)
+	for k in before_nodes:
+		check((iv.nodes[k] == before_nodes[k]) == (k != vc), "refresh replaced only %s (checked %s)" % [vc, k])
+	check(Improvements.place(map, tm, vc).size() == 1, "a RUINED improvement shows its ruin only")
+
+	# slots over seeds 0-29: every placed footprint corner on its own drawn terrain, above the
+	# shoreline and clear of rivers; the main building always shows
+	var slot_bad := 0
+	var placed := 0
+	for s in 30:
+		var m := MapData.generate(s, 9)
+		var t2 = TerrainMesh.new()
+		t2.build(m)
+		for h in m.improvements:
+			var parts := Improvements.place(m, t2, h)
+			check(not parts.is_empty(), "improvement %s shows its main building (seed %d)" % [h, s])
+			for i in parts.size():
+				placed += 1
+				for q in parts[i].corners:
+					if t2.look_owner(q) != h or t2.height_at(q) < Improvements.MIN_H or Improvements.river_distance(m, h, q) < Improvements.RIVER_GAP:
+						slot_bad += 1
+						if i == 0:
+							print("main slot corner off: seed %d hex %s" % [s, h])
+	print("improvements: %d models placed, %d bad footprint corners" % [placed, slot_bad])
+	check(slot_bad == 0, "%d footprint corners off their hex, at the shoreline or by a river" % slot_bad)
 
 	board.free()
 	print("view tests: %d failure(s)" % fails)
