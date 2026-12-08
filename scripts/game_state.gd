@@ -23,11 +23,11 @@ var energy := 0
 var powers: Array[String] = []
 var used: Array[String] = []  # powers used this turn
 var draft: Array[String] = []  # powers still to gain, in order
-var towns := []  # {id, home, resolve, hit, alive, intent: {kind, target}}; id = index
+var towns: Array[Dictionary] = []  # {id, home, resolve, hit, alive, intent: {kind, target}}; id = index
 var owner := {}  # Vector2i -> town id, for live farms and lumber camps
 var worked := {}  # Vector2i -> turns a live farm has been worked
 var next_wave := 0  # first Rules.WAVES entry not yet landed (or skipped)
-var landings := []  # telegraphed arrivals: {hex}
+var landings: Array[Dictionary] = []  # telegraphed arrivals: {hex}
 var events: Array[String] = []  # readable log of this phase
 
 

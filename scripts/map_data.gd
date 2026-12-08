@@ -89,10 +89,11 @@ func copy_from(src: MapData) -> void:
 	rivers = src.rivers
 	_height = src._height
 	surface = src.surface.duplicate()
-	improvements = {}
+	var imps := {}  # built aside, so copy_from(self) keeps the improvements
 	for c in src.improvements:
 		var i: Improvement = src.improvements[c]
-		improvements[c] = Improvement.new(i.kind, i.state, i.turn)
+		imps[c] = Improvement.new(i.kind, i.state, i.turn)
+	improvements = imps
 
 
 ## Where each improvement may stand, and the ground it leaves. A farm on forest is a farmed lumber camp.

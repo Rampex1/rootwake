@@ -58,9 +58,10 @@ static func legal_landing(s: GameState, c: Vector2i) -> bool:
 		and not s.roots.has(c)
 
 
-## Rolls the landings of the wave due this turn (if any) into s.landings.
+## Rolls the landings of the wave due this turn (if any) into s.landings. Once per turn: does
+## nothing while landings are pending (the settlers phase clears them when they land).
 static func roll_landings(s: GameState) -> void:
-	if s.next_wave >= WAVES.size() or WAVES[s.next_wave][0] != s.turn:
+	if not s.landings.is_empty() or s.next_wave >= WAVES.size() or WAVES[s.next_wave][0] != s.turn:
 		return
 	var legal: Array = s.map.terrain.keys().filter(func(c): return legal_landing(s, c))
 	legal.sort()
@@ -100,7 +101,7 @@ static func _start_roots(m: MapData) -> Array[Vector2i]:
 		return []
 	var best: Vector2i = soil[0]
 	for c in soil:
-		if dist[c] > dist[best]:
+		if dist.get(c, -1) > dist.get(best, -1):
 			best = c
 	var out: Array[Vector2i] = [best]
 	var nb := Hex.neighbors(best).filter(func(n): return is_soil(m, n))

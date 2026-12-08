@@ -125,6 +125,8 @@ func _init() -> void:
 		check(st.draft == ["mist", "flood"], "start draft (seed %d)" % s)
 		check(st.next_wave == 0, "start next_wave 0 (seed %d)" % s)
 		check(st.towns.is_empty(), "start no towns (seed %d)" % s)
+		check(st.reason == "" and st.owner.is_empty() and st.worked.is_empty() and st.events.is_empty(),
+			"start reason, owner, worked, events empty (seed %d)" % s)
 		check(st.map.seed == s and st.map.radius == 9, "start map seed/radius (seed %d)" % s)
 		check(st.map.terrain == Island.generate(s, 9), "start map terrain (seed %d)" % s)
 		check(st.map.improvements.is_empty(), "start map bare (seed %d)" % s)
@@ -388,6 +390,11 @@ func _init() -> void:
 		["events", func(s: GameState): s.events.append("event")],
 		["map surface", func(s: GameState): s.map.surface[root0] = MapData.Surface.SCARRED],
 		["map improvement state", func(s: GameState): s.map.improvements[land7].state = MapData.State.RUINED],
+		["map improvement turn", func(s: GameState): s.map.improvements[land7].turn += 1],
+		["map improvement kind", func(s: GameState): s.map.improvements[land7].kind = MapData.Kind.LUMBER_CAMP],
+		["map improvement erased", func(s: GameState): s.map.clear_improvement(land7, MapData.Surface.DIRT)],
+		["map improvement added", func(s: GameState): s.map.set_improvement(_find(s, Island.T.FOREST), MapData.Improvement.new(MapData.Kind.LUMBER_CAMP, MapData.State.COMPLETE))],
+		["seed", func(s: GameState): s.seed += 1],
 	]
 	var da: int = a.digest()
 	for ch in changes:
@@ -443,6 +450,93 @@ func _init() -> void:
 		ts.clone()
 	var state_ms := (Time.get_ticks_usec() - t0) / 100000.0
 	print("timing: MapData.clone %.3f ms, GameState.clone %.3f ms (avg of 100)" % [map_ms, state_ms])
+
+	# roll_landings beyond wave 1 (review G1-M1): due check, once per turn, spacing, dead towns,
+	# fallback, skip, exact pick
+	var g: GameState = Rules.new_game(7)
+	var legal7: Array = g.map.terrain.keys().filter(func(c): return Rules.legal_landing(g, c))
+	legal7.sort()
+	var want: Vector2i = legal7[Rules.rng(7, 1, "landing", 0).randi_range(0, legal7.size() - 1)]
+	check(g.landings.size() == 1 and g.landings[0].hex == want, "wave-1 landing is the RNG pick from the sorted legal hexes")
+	Rules.roll_landings(g)
+	check(g.landings.size() == 1, "roll_landings again on the same turn adds nothing")
+	var h: GameState = g.clone()
+	h.landings.clear()
+	h.turn = 2
+	Rules.roll_landings(h)
+	check(h.landings.is_empty(), "no wave due on turn 2")
+	h.next_wave = Rules.WAVES.size()
+	h.turn = 3
+	Rules.roll_landings(h)
+	check(h.landings.is_empty(), "no wave after the last one")
+	# a live town: wave 2 lands >= LANDING_SPACING away, on every seed tried
+	var spaced_ok := true
+	var dead_near := false
+	for sd2 in 20:
+		var w: GameState = Rules.new_game(sd2)
+		var home: Vector2i = w.landings[0].hex
+		w.landings.clear()
+		w.towns.append({"id": 0, "home": home, "resolve": 6, "hit": false, "alive": true, "intent": {}})
+		w.map.set_improvement(home, MapData.Improvement.new(MapData.Kind.VILLAGE, MapData.State.COMPLETE))
+		w.turn = 3
+		w.next_wave = 1
+		var dead: GameState = w.clone()
+		Rules.roll_landings(w)
+		if w.landings.size() != 1 or Hex.distance(w.landings[0].hex, home) < Rules.LANDING_SPACING:
+			spaced_ok = false
+		# the same town dead: hexes near it are candidates again; with only near hexes legal, one is picked
+		dead.towns[0].alive = false
+		for c in dead.map.terrain:
+			if Rules.legal_landing(dead, c) and Hex.distance(c, home) >= Rules.LANDING_SPACING:
+				dead.roots[c] = true
+		Rules.roll_landings(dead)
+		if dead.landings.size() == 1:
+			dead_near = true
+			check(Hex.distance(dead.landings[0].hex, home) < Rules.LANDING_SPACING, "only near hexes left: landing near the dead town (seed %d)" % sd2)
+	check(spaced_ok, "with a live town, wave 2 lands at least LANDING_SPACING away (seeds 0-19)")
+	check(dead_near, "a dead town's neighborhood is open for landing (some seed 0-19 had a near legal hex)")
+	# fallback: every legal hex within 2 of a live town -> still lands; skip: no legal hex -> no landing
+	var fb: GameState = Rules.new_game(7)
+	var fb_home: Vector2i = fb.landings[0].hex
+	fb.landings.clear()
+	fb.towns.append({"id": 0, "home": fb_home, "resolve": 6, "hit": false, "alive": true, "intent": {}})
+	fb.turn = 3
+	fb.next_wave = 1
+	var near_legal := 0
+	for c in fb.map.terrain:
+		if Rules.legal_landing(fb, c) and c != fb_home:
+			if Hex.distance(c, fb_home) >= Rules.LANDING_SPACING:
+				fb.roots[c] = true
+			else:
+				near_legal += 1
+	var sk: GameState = fb.clone()
+	Rules.roll_landings(fb)
+	if near_legal > 0:
+		check(fb.landings.size() == 1 and fb.landings[0].hex != fb_home, "no spaced hex: the landing falls back to a near one")
+	for c in sk.map.terrain:
+		if Rules.legal_landing(sk, c):
+			sk.roots[c] = true
+	Rules.roll_landings(sk)
+	check(sk.landings.is_empty(), "no legal hex: the landing is skipped")
+	# a dead town's home is open again: make it the only legal hex
+	var dh: GameState = Rules.new_game(7)
+	var dhome: Vector2i = dh.landings[0].hex
+	dh.landings.clear()
+	dh.towns.append({"id": 0, "home": dhome, "resolve": 0, "hit": false, "alive": false, "intent": {}})
+	dh.turn = 3
+	dh.next_wave = 1
+	for c in dh.map.terrain:
+		if c != dhome and Rules.legal_landing(dh, c):
+			dh.roots[c] = true
+	Rules.roll_landings(dh)
+	check(dh.landings.size() == 1 and dh.landings[0].hex == dhome, "a dead town's home hex can take a landing")
+
+	# copy_from(self) keeps everything
+	var me: GameState = Rules.new_game(7)
+	me.map.set_improvement(me.landings[0].hex, MapData.Improvement.new(MapData.Kind.VILLAGE, MapData.State.COMPLETE))
+	var me_d: int = me.digest()
+	me.copy_from(me)
+	check(me.digest() == me_d, "copy_from(self) changes nothing")
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
