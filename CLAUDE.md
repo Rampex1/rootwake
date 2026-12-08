@@ -2,8 +2,10 @@
 
 Original single-player strategy board game (Godot 4.7, GDScript). You are an ancient
 island spirit; settlers arrive in waves and reshape the land. You act only through
-powers, never by moving units. Look: stylized low-poly hex diorama (warm light,
-soft shadows, tilt-shift blur).
+powers, never by moving units. Look: stylized hex map in a Civ-6-like style: one continuous
+painted terrain with a thin hex grid, KayKit trees and buildings, rivers on hex edges, warm
+light, soft shadows, ACES tone mapping, subtle tilt-shift blur. Target: 30 fps fullscreen on
+an M1 MacBook (render scale 0.75 with MetalFX, MSAA 2x); keep `--perf=33` passing.
 
 **Originality rule:** inspired by the "spirits vs. colonizers" co-op genre, but every
 spirit, power, enemy, term and rule here is our own. Don't copy names, cards or
@@ -45,6 +47,7 @@ Use `preload` consts, not `class_name` (keeps headless `--script` runs working).
 
 ## Roadmap
 1. [x] Island: generated hex map, camera, hover/select, water, lighting
+   - [x] Map visual overhaul (M1-M8): continuous terrain, painted ground, vegetation, rivers, settlements
 2. [ ] Rules engine: pure game state + turn loop, headless tests
 3. [ ] First playable: 1 spirit, ~12 powers, 1 settler faction, win/lose
 4. [ ] Polish: animation, particles, sound, UI
