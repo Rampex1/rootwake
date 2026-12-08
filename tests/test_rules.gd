@@ -573,6 +573,7 @@ func _test_g2() -> void:
 	_g2_next_turn()
 	_g2_determinism()
 	_g2_real_maps()
+	_g2_review()
 
 
 ## A hand-built map: rows {Vector2i: Island.T} inside an OCEAN ring, all NATURAL, no rivers;
@@ -1220,7 +1221,54 @@ func _g2_real_maps() -> void:
 		if not bare.is_empty():
 			print("  seed %d: live towns owning nothing at the end (* = candidates left): %s" % [sd, ", ".join(bare)])
 		check(_roots_ok(s), "real map: every root on NATURAL unimproved soil (seed %d)" % sd)
-		print("seed %2d: towns %d, owned %d, scars %d, roots %d" % [sd, s.towns.size(), s.owner.size(), scars, s.roots.size()])
+		print("seed %2d: towns %d, owned farms/camps %d, improvements %d, scars %d, roots %d" % [sd, s.towns.size(), s.owner.size(), s.map.improvements.size(), scars, s.roots.size()])
 	check(scarred_seeds >= 27, "real maps: scars on >= 27 of 30 seeds (got %d)" % scarred_seeds)
 	check(tried_owned * 10 >= tried_total * 9, "real maps: >= 90%% of towns with intents owned a hex at some point (%d of %d)" % [tried_owned, tried_total])
 	print("timing: resolve_settlers %.3f ms (avg of %d)" % [usec / 1000.0 / maxi(runs, 1), runs])
+
+
+## G2 review: step order, scar order, dead towns, the farm count, roots under farms, events.
+func _g2_review() -> void:
+	# overwork comes before spread: a field that scars from overwork spreads in the same resolve
+	var a := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW})
+	Rules.new_town(a, HOME)
+	_farm(a, Vector2i(1, 0), 0)
+	_farm(a, Vector2i(2, 0), 0)
+	a.worked[Vector2i(1, 0)] = 2
+	Rules.resolve_settlers(a)
+	check(_scarred(a, Vector2i(1, 0)) and _scarred(a, Vector2i(2, 0)), "an overworked field spreads its scar the same resolve")
+	# scars spread in (q, r) order whatever the map's insertion order
+	var b := _tiny({Vector2i(2, 0): MEADOW, Vector2i(1, 0): MEADOW, Vector2i(3, 0): MEADOW, HOME: MEADOW})
+	b.map.surface[HOME] = MapData.Surface.SCARRED
+	b.map.surface[Vector2i(2, 0)] = MapData.Surface.SCARRED
+	_farm(b, Vector2i(1, 0), 0)
+	_farm(b, Vector2i(3, 0), 0)
+	Rules.resolve_settlers(b)
+	check(_scarred(b, Vector2i(1, 0)) and _scarred(b, Vector2i(3, 0)), "scars spread in (q, r) order: both fields scar")
+	# a dead town does not act, even with a valid target
+	var c := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	Rules.new_town(c, HOME)
+	c.towns[0]["alive"] = false
+	_set_intent(c, 0, Rules.FARM, Vector2i(1, 0))
+	Rules.resolve_settlers(c)
+	check(not c.map.improvements.has(Vector2i(1, 0)) and not c.owner.has(Vector2i(1, 0)), "a dead town does not act")
+	# lumber camps don't count as farms: 2 camps + a meadow + a forest -> FARM
+	var d := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(-1, 0): FOREST, Vector2i(0, -1): MEADOW, Vector2i(0, 1): FOREST})
+	var dt := Rules.new_town(d, HOME)
+	_camp(d, Vector2i(1, 0), 0)
+	_camp(d, Vector2i(-1, 0), 0)
+	check(Rules.pick_intent(d, dt).kind == Rules.FARM, "lumber camps don't count toward FARMS_WANTED")
+	# farming a rooted meadow tears the root
+	var e := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	Rules.new_town(e, HOME)
+	e.roots[Vector2i(1, 0)] = true
+	_set_intent(e, 0, Rules.FARM, Vector2i(1, 0))
+	Rules.resolve_settlers(e)
+	check(_has_imp(e, Vector2i(1, 0), MapData.Kind.FARM) and not e.roots.has(Vector2i(1, 0)), "farming a rooted meadow tears the root")
+	# events: recovery and next intents are logged
+	var f := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	Rules.new_town(f, HOME)
+	f.towns[0]["resolve"] = 3
+	Rules.resolve_settlers(f)
+	check(f.events.any(func(x): return "recovers" in x), "recovery is logged")
+	check(f.events.any(func(x): return "next" in x), "the new intent is logged")

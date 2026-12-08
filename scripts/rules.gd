@@ -243,8 +243,9 @@ static func resolve_settlers(s: GameState) -> void:
 		s.events.append("scar spreads to %s" % nb[0])
 	# 4. recovery
 	for t in s.towns:
-		if t.alive and not t.hit:
-			t.resolve = mini(t.resolve + 1, MAX_RESOLVE)
+		if t.alive and not t.hit and t.resolve < MAX_RESOLVE:
+			t.resolve += 1
+			s.events.append("town %d recovers: resolve %d" % [t.id, t.resolve])
 		t.hit = false
 	# 5. landings
 	for l in s.landings:
@@ -263,9 +264,12 @@ static func resolve_settlers(s: GameState) -> void:
 	s.used.clear()
 	s.phase = GameState.Phase.GROWTH
 	roll_landings(s)
+	for l in s.landings:
+		s.events.append("settlers will land at %s" % l.hex)
 	for t in s.towns:
 		if t.alive:
 			t.intent = pick_intent(s, t)
+			s.events.append("town %d next: %s %s" % [t.id, t.intent.kind, "" if t.intent.target == null else str(t.intent.target)])
 	assert_roots(s)
 
 
