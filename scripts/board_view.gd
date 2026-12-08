@@ -1,5 +1,5 @@
 extends Node3D
-## Renders MapData: continuous terrain, hex grid, hover/select. Owns no game rules and never
+## Renders MapData: continuous terrain, scattered vegetation, hex grid, hover/select. Owns no game rules and never
 ## writes MapData. Picking uses the true hex grid (the grid lines the player sees).
 
 const Hex = preload("res://scripts/hex.gd")
@@ -7,6 +7,7 @@ const Island = preload("res://scripts/island.gd")
 const MapData = preload("res://scripts/map_data.gd")
 const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
 const Assets = preload("res://scripts/assets.gd")
+const Scatter = preload("res://scripts/scatter.gd")
 const T = Island.T
 
 const NONE := Vector2i(9999, 9999)  # "no hex" for the hover/select shader globals
@@ -30,6 +31,7 @@ var surface_image: Image  # one R8 texel per hex: layer index (test seam)
 var _layers_tex: ImageTexture
 var _ground: MeshInstance3D
 var _mat := ShaderMaterial.new()
+var scatter := Scatter.new()
 
 
 func _init() -> void:
@@ -43,6 +45,7 @@ func _init() -> void:
 	_ground = MeshInstance3D.new()
 	_ground.material_override = _mat
 	add_child(_ground)
+	add_child(scatter)
 
 
 func build(m: MapData) -> void:
@@ -57,6 +60,9 @@ func build(m: MapData) -> void:
 			_write_layer(Vector2i(q, r))
 	_layers_tex = ImageTexture.create_from_image(surface_image)
 	_mat.set_shader_parameter("layers_tex", _layers_tex)
+	var t1 := Time.get_ticks_usec()
+	scatter.build(m, terrain)
+	terrain.stage_ms["scatter"] = (Time.get_ticks_usec() - t1) / 1000.0
 	set_hover(null)
 	set_selected(null)
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
@@ -85,6 +91,7 @@ func refresh(c: Vector2i) -> void:
 	if absi(c.x) <= LAYER_RADIUS and absi(c.y) <= LAYER_RADIUS:
 		_write_layer(c)
 		_layers_tex.update(surface_image)
+	scatter.refresh(c)
 
 
 func set_grid(on: bool) -> void:

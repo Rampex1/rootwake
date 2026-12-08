@@ -23,7 +23,9 @@ mechanics wholesale from any existing game.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.
 - `scripts/terrain_mesh.gd`: continuous heightfield mesh; `height_at`, `look_owner`, `ray`
 - `shaders/ground.gdshader`: painted terrain layers (blended per hex), grid, hover/select tint
-- `scripts/assets.gd`: asset catalog; ground layers → `Texture2DArray`. Sources and licenses: `assets/LICENSES.md`
+- `scripts/assets.gd`: asset catalog; ground layers → `Texture2DArray`; KayKit models → merged meshes. Sources and licenses: `assets/LICENSES.md`
+- `scripts/scatter.gd`: trees, bushes, rocks per hex as chunked MultiMeshes; `plan(map, terrain, c)` is pure and tested
+- `tools/paint_ground.gd`: bakes the procedural ground textures (rerun after editing it, then `--import`)
 - `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field
 - `scripts/main.gd`: wires it together; `main.tscn` holds lighting and environment (tweak in the editor)
 - `shaders/water.gdshader`: depth-based shallow color and shore foam

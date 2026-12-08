@@ -6,6 +6,8 @@ const Hex = preload("res://scripts/hex.gd")
 const Island = preload("res://scripts/island.gd")
 const MapData = preload("res://scripts/map_data.gd")
 const BoardView = preload("res://scripts/board_view.gd")
+const Scatter = preload("res://scripts/scatter.gd")
+const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
 const T = Island.T
 
 var fails := 0
@@ -122,6 +124,51 @@ func _init() -> void:
 	# painted layers: one texture array layer per layer index
 	var arr: Texture2DArray = preload("res://scripts/assets.gd").ground_array()
 	check(arr.get_layers() == BoardView.LAYER_COLOR.size(), "ground array has %d layers" % arr.get_layers())
+
+	# scatter refresh: only the chunk that owns the hex is rebuilt; CLEARED shows stumps
+	var sc = board.scatter
+	var counts: Dictionary = sc.rebuilds.duplicate()
+	map.surface[c] = MapData.Surface.CLEARED
+	board.refresh(c)
+	var own: Vector2i = Scatter.chunk_of(c)
+	for key in counts:
+		check(sc.rebuilds[key] == counts[key] + (1 if key == own else 0), "chunk %s rebuild count" % key)
+	var stumps := Scatter.plan(map, tm, c).filter(func(p): return p.model in Scatter.FAMILY["stump"][0])
+	check(stumps.size() >= 1, "a CLEARED hex has stumps")
+	map.surface[c] = MapData.Surface.NATURAL
+	board.refresh(c)
+
+	# scatter over seeds 0-29: deterministic, dense forests, land not bare, every prop on its own
+	# hex's drawn terrain and above the shoreline
+	var trees := 0
+	var forests := 0
+	var props := 0
+	var land := 0
+	var bad := 0
+	var tree_models: Array = Scatter.FAMILY["tree"][0]
+	for s in 30:
+		var m := MapData.generate(s, 9)
+		var t2 = TerrainMesh.new()
+		t2.build(m)
+		for h in m.terrain:
+			if m.terrain[h] == T.OCEAN:
+				continue
+			var a := Scatter.plan(m, t2, h)
+			var b := Scatter.plan(m, t2, h)
+			check(a.size() == b.size() and (a.is_empty() or a[-1].xform == b[-1].xform), "scatter deterministic %d %s" % [s, h])
+			land += 1
+			props += a.size()
+			for p in a:
+				var xz := Vector2(p.xform.origin.x, p.xform.origin.z)
+				if t2.look_owner(xz) != h or t2.height_at(xz) < Scatter.MIN_H:
+					bad += 1
+			if m.terrain[h] == T.FOREST:
+				forests += 1
+				trees += a.filter(func(p): return p.model in tree_models).size()
+	print("scatter: %.1f trees per forest hex, %.1f props per land hex" % [float(trees) / forests, float(props) / land])
+	check(float(trees) / forests >= 8.0, "forest hexes average >= 8 trees")
+	check(float(props) / land >= 3.0, "land hexes average >= 3 props")
+	check(bad == 0, "%d props off their hex's drawn terrain or below the shoreline" % bad)
 
 	board.free()
 	print("view tests: %d failure(s)" % fails)
