@@ -45,7 +45,7 @@ subdivide_width = 80
 subdivide_depth = 80
 
 [sub_resource type="StandardMaterial3D" id="FloorMat"]
-albedo_color = Color(0.3, 0.32, 0.26, 1)
+albedo_color = Color(0.725, 0.655, 0.478, 1)
 
 [sub_resource type="PlaneMesh" id="FloorMesh"]
 material = SubResource("FloorMat")
@@ -71,7 +71,7 @@ script = ExtResource("2_board")
 mesh = SubResource("WaterMesh")
 
 [node name="SeaFloor" type="MeshInstance3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -2.6, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -2.21, 0)
 mesh = SubResource("FloorMesh")
 
 [node name="CameraRig" type="Node3D" parent="."]
@@ -96,4 +96,4 @@ anchor_bottom = 1.0
 offset_left = 20.0
 offset_top = -40.0
 theme_override_font_sizes/font_size = 14
-text = "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    R: new island"
+text = "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island"

@@ -59,15 +59,5 @@ func _init() -> void:
 					check(is_equal_approx(m.base_height(c), -0.3), "shelf next to land %s" % c)
 					break
 
-	# picking: a ray straight down onto each land tile hits that tile
-	var board = preload("res://scripts/board_view.gd").new()
-	var tiles := Island.generate(7, 9)
-	board.build(tiles, 7)
-	for c in board.tops:
-		var above: Vector3 = Hex.to_world(c) + Vector3(0.2, 20, -0.1)
-		check(board.pick(above, Vector3.DOWN) == c, "pick %s" % c)
-	check(board.pick(Vector3(500, 20, 0), Vector3.DOWN) == null, "pick off-map is null")
-	board.free()
-
 	print("tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)

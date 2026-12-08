@@ -16,4 +16,15 @@ window/size/viewport_height=900
 
 anti_aliasing/quality/msaa_3d=1
 scaling_3d/mode=3
-scaling_3d/scale=0.5
+scaling_3d/scale=0.75
+
+[shader_globals]
+
+hover_hex={
+"type": "ivec2",
+"value": Vector2i(9999, 9999)
+}
+selected_hex={
+"type": "ivec2",
+"value": Vector2i(9999, 9999)
+}

@@ -11,16 +11,18 @@ mechanics wholesale from any existing game.
 
 ## Commands
 - Run: `godot --path .` (or open `project.godot` in the Godot editor)
-- Tests: `godot --headless --path . --script res://tests/test_island.gd` (exit 1 on failure)
-- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png`
-- Perf check (windowed, fullscreens itself; exits 1 over budget): `godot --path . --disable-vsync -- --perf=12`
+- Tests: `godot --headless --path . --script res://tests/test_island.gd` and `.../tests/test_view.gd` (exit 1 on failure; a script compile error hangs instead, so watch for SCRIPT ERROR)
+- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`
+- Perf check (fullscreens itself; click the game window when it opens; exits 1 over budget, 2 if the window wasn't drawn): `godot --path . --disable-vsync -- --perf=33` (30 fps target)
 - After adding/renaming files: `godot --headless --import`
 
 ## Layout
 - `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0
 - `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
 - `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth. Pure data.
-- `scripts/board_view.gd`: renders tiles and props, picking, highlights. No rules.
+- `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking. No rules.
+- `scripts/terrain_mesh.gd`: continuous heightfield mesh; `height_at`, `look_owner`, `ray`
+- `shaders/ground.gdshader`: terrain layers (blended per hex), grid, hover/select tint
 - `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field
 - `scripts/main.gd`: wires it together; `main.tscn` holds lighting and environment (tweak in the editor)
 - `shaders/water.gdshader`: depth-based shallow color and shore foam

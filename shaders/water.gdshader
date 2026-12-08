@@ -8,7 +8,21 @@ uniform float depth_fade = 1.4;
 uniform float foam_width = 0.22;
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear_mipmap;
 
+global uniform ivec2 hover_hex;     // set by board_view; tints ocean hexes under the cursor
+global uniform ivec2 selected_hex;
+
 varying vec3 world_pos;
+
+ivec2 hex_round(vec2 p) {
+	float q = 0.57735027 * p.x - p.y / 3.0;
+	float r = 2.0 / 3.0 * p.y;
+	vec3 cube = vec3(q, r, -q - r);
+	vec3 rc = round(cube);
+	vec3 df = abs(rc - cube);
+	if (df.x > df.y && df.x > df.z) rc.x = -rc.y - rc.z;
+	else if (df.y > df.z) rc.y = -rc.x - rc.z;
+	return ivec2(rc.xy);
+}
 
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -27,6 +41,9 @@ void fragment() {
 	foam *= 0.75 + 0.25 * sin(TIME * 2.0 + world_pos.x * 3.0 + world_pos.z * 2.0);
 
 	ALBEDO = mix(mix(shallow_color, deep_color, t), foam_color, foam);
+	ivec2 h = hex_round(world_pos.xz);
+	if (h == selected_hex) ALBEDO = mix(ALBEDO, vec3(1.0, 0.72, 0.2), 0.3);
+	else if (h == hover_hex) ALBEDO = mix(ALBEDO, vec3(1.0), 0.18);
 	ALPHA = clamp(mix(0.8, 0.97, t) + foam, 0.0, 1.0);
 	ROUGHNESS = 0.1;
 	SPECULAR = 0.6;
