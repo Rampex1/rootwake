@@ -539,6 +539,7 @@ func _init() -> void:
 	check(me.digest() == me_d, "copy_from(self) changes nothing")
 
 	_test_g2()
+	_test_g3()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1272,3 +1273,617 @@ func _g2_review() -> void:
 	Rules.resolve_settlers(f)
 	check(f.events.any(func(x): return "recovers" in x), "recovery is logged")
 	check(f.events.any(func(x): return "next" in x), "the new intent is logged")
+
+
+# --- G3: the spirit's side (growth, powers, resolve, end check, income) and the Game session ---
+
+const Game = preload("res://scripts/game.gd")
+const ALL_POWERS := ["tremor", "overgrow", "mist", "flood"]
+
+
+func _test_g3() -> void:
+	_g3_consts()
+	_g3_phases()
+	_g3_growth()
+	_g3_power_refusals()
+	_g3_tremor()
+	_g3_mist()
+	_g3_overgrow()
+	_g3_flood()
+	_g3_income()
+	_g3_end_check()
+	_g3_undo()
+	_g3_preview_cache()
+	_g3_preview_real_maps()
+	_g3_determinism()
+
+
+func _gather() -> Dictionary:
+	return {"type": "growth", "option": "gather"}
+
+
+func _awaken() -> Dictionary:
+	return {"type": "growth", "option": "awaken"}
+
+
+func _spread(c: Vector2i) -> Dictionary:
+	return {"type": "growth", "option": "spread", "target": c}
+
+
+func _pw(id: String, c: Vector2i) -> Dictionary:
+	return {"type": "power", "id": id, "target": c}
+
+
+## Phase POWERS, the given energy, every power owned, empty draft.
+func _g3_ready(s: GameState, energy := 10) -> void:
+	s.phase = GameState.Phase.POWERS
+	s.energy = energy
+	s.powers.assign(ALL_POWERS)
+	s.draft.clear()
+
+
+func _imp_at(s: GameState, c: Vector2i, kind: int, state: int) -> bool:
+	return s.map.improvements.has(c) and s.map.improvements[c].kind == kind and s.map.improvements[c].state == state
+
+
+## Town 0 at HOME (farm (0, 1), camp (-1, 0), intent Farm (0, -1)); the only root at (1, 0) FOREST;
+## town 1 at (3, 0), 2 hexes from the root (farm (4, 0)). Ready: phase POWERS, energy 10, all powers.
+func _g3_town_map() -> GameState:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(0, 1): MEADOW, Vector2i(-1, 0): FOREST,
+		Vector2i(0, -1): MEADOW, Vector2i(3, 0): MEADOW, Vector2i(4, 0): MEADOW})
+	Rules.new_town(s, HOME)
+	Rules.new_town(s, Vector2i(3, 0))
+	s.roots[Vector2i(1, 0)] = true
+	_farm(s, Vector2i(0, 1), 0)
+	_camp(s, Vector2i(-1, 0), 0)
+	_farm(s, Vector2i(4, 0), 1)
+	_set_intent(s, 0, Rules.FARM, Vector2i(0, -1))
+	_g3_ready(s)
+	return s
+
+
+## A Game whose state and turn-start snapshot are s (on the Game's own map object).
+func _g3_game(s: GameState) -> Game:
+	var g: Game = Game.new()
+	g.start(0)
+	g.state.copy_from(s)
+	g.snapshot = g.state.clone()
+	return g
+
+
+## action is refused by legal and by Game.act, and nothing changes.
+func _g3_refused(g: Game, action: Dictionary, label: String) -> void:
+	var d: int = g.state.digest()
+	var n: int = g.log.size()
+	check(Rules.legal(g.state, action) != "", "%s: legal gives a reason" % label)
+	check(not g.act(action), "%s: act returns false" % label)
+	check(g.refusal != "", "%s: refusal is set" % label)
+	check(g.state.digest() == d and g.log.size() == n, "%s: nothing changes" % label)
+
+
+func _g3_consts() -> void:
+	check(Rules.GATHER_ENERGY == 3 and Rules.AWAKEN_ENERGY == 1 and Rules.RANGE == 1, "GATHER_ENERGY, AWAKEN_ENERGY, RANGE")
+	check(Rules.TREMOR_DAMAGE == 2 and Rules.FLOOD_DAMAGE == 2 and Rules.OVERGROW_DAMAGE == 1, "power damages")
+	check(Rules.POWERS == {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost": 1}, "flood": {"cost": 3}},
+		"POWERS costs (got %s)" % [Rules.POWERS])
+
+
+# 1. phases
+func _g3_phases() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(2, 0): MEADOW})
+	Rules.new_town(s, HOME)
+	s.roots[Vector2i(1, 0)] = true
+	s.energy = 5
+	s.powers.assign(Rules.START_POWERS)
+	s.draft.assign(Rules.DRAFT)
+	check(s.phase == GameState.Phase.GROWTH, "fixture: phase GROWTH")
+	check(Rules.legal(s, _pw("tremor", HOME)) != "", "a power is refused in GROWTH")
+	check(Rules.legal(s, _gather()) == "", "gather is legal in GROWTH")
+	Rules.apply(s, _gather())
+	check(s.phase == GameState.Phase.POWERS, "a growth moves the phase to POWERS")
+	for a in [_gather(), _awaken(), _spread(Vector2i(2, 0))]:
+		check(Rules.legal(s, a) != "", "a second growth is refused in POWERS: %s" % [a])
+	check(Rules.legal(s, _pw("tremor", HOME)) == "", "a power is legal in POWERS")
+	s.phase = GameState.Phase.OVER
+	for a in [_gather(), _awaken(), _spread(Vector2i(2, 0)), _pw("tremor", HOME)]:
+		check(Rules.legal(s, a) != "", "OVER refuses %s" % [a])
+
+	var g: Game = Game.new()
+	g.start(0)
+	check(not g.end_turn(), "Game: end_turn refused in GROWTH")
+	g.state.phase = GameState.Phase.OVER
+	var d: int = g.state.digest()
+	check(not g.act(_gather()), "Game: act refused when OVER")
+	check(g.refusal != "", "Game: refusal set when OVER")
+	check(not g.end_turn(), "Game: end_turn refused when OVER")
+	check(g.state.digest() == d, "Game: nothing changes when OVER")
+
+
+## Root (0, 0) FOREST; (1, 0) MEADOW free; (-1, 0) BEACH; (0, -1) HILLS CLEARED; (1, -1) MEADOW with a
+## ruined farm but NATURAL ground; (-1, 1) MEADOW rooted; (0, 1) OCEAN; (3, 0) MEADOW far from roots.
+func _g3_spread_map() -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): BEACH, Vector2i(0, -1): HILLS,
+		Vector2i(1, -1): MEADOW, Vector2i(-1, 1): MEADOW, Vector2i(3, 0): MEADOW})
+	s.roots[Vector2i(0, 0)] = true
+	s.roots[Vector2i(-1, 1)] = true
+	s.map.surface[Vector2i(0, -1)] = MapData.Surface.CLEARED
+	_put(s, Vector2i(1, -1), MapData.Kind.FARM, MapData.State.RUINED)
+	s.map.surface[Vector2i(1, -1)] = MapData.Surface.NATURAL
+	s.energy = 2
+	s.powers.assign(Rules.START_POWERS)
+	s.draft.assign(Rules.DRAFT)
+	return s
+
+
+# 2. growth
+func _g3_growth() -> void:
+	var s := _g3_spread_map()
+	Rules.apply(s, _gather())
+	check(s.energy == 5, "gather: +3 energy (got %d)" % s.energy)
+	check(s.phase == GameState.Phase.POWERS, "gather: phase POWERS")
+	check(not s.events.is_empty(), "gather: an event is logged")
+
+	var a := _g3_spread_map()
+	Rules.apply(a, _awaken())
+	check(a.powers == ["tremor", "overgrow", "mist"] and a.draft == ["flood"], "awaken: draft[0] moves to powers (got %s / %s)" % [a.powers, a.draft])
+	check(a.energy == 3, "awaken: +1 energy (got %d)" % a.energy)
+	check(a.phase == GameState.Phase.POWERS, "awaken: phase POWERS")
+	a.phase = GameState.Phase.GROWTH
+	Rules.apply(a, _awaken())
+	check(a.powers == ["tremor", "overgrow", "mist", "flood"] and a.draft.is_empty(), "awaken twice: flood gained, draft empty")
+	a.phase = GameState.Phase.GROWTH
+	check(Rules.legal(a, _awaken()) != "", "awaken refused with an empty draft")
+	check(Rules.legal(a, _gather()) == "", "fixture: gather still legal then")
+
+	var sp := _g3_spread_map()
+	check(Rules.legal(sp, _spread(Vector2i(1, 0))) == "", "spread legal on a free meadow next to a root")
+	Rules.apply(sp, _spread(Vector2i(1, 0)))
+	check(sp.roots.has(Vector2i(1, 0)) and sp.roots.size() == 3, "spread adds the root (roots %s)" % [sp.roots.keys()])
+	check(sp.energy == 2, "spread: energy unchanged")
+	check(sp.phase == GameState.Phase.POWERS, "spread: phase POWERS")
+	check(_roots_ok(sp), "spread: root invariant holds")
+
+	var bad := {
+		Vector2i(-1, 0): "BEACH (not soil)",
+		Vector2i(0, 1): "OCEAN",
+		Vector2i(50, 50): "off the map",
+		Vector2i(0, -1): "CLEARED (not NATURAL)",
+		Vector2i(1, -1): "improved (ruin on NATURAL ground)",
+		Vector2i(-1, 1): "already rooted",
+		Vector2i(0, 0): "the root itself",
+		Vector2i(3, 0): "not next to a root",
+	}
+	for c in bad:
+		var r := _g3_spread_map()
+		check(Rules.legal(r, _spread(c)) != "", "spread refused on %s %s" % [bad[c], c])
+	var h := _g3_spread_map()
+	h.map.surface[Vector2i(0, -1)] = MapData.Surface.NATURAL
+	check(Rules.legal(h, _spread(Vector2i(0, -1))) == "", "spread legal on NATURAL hills next to a root")
+
+
+# 3. power refusals
+func _g3_power_refusals() -> void:
+	var s := _g3_town_map()
+	s.powers.assign(Rules.START_POWERS)
+	s.draft.assign(Rules.DRAFT)
+	var g: Game = _g3_game(s)
+	check(Rules.legal(g.state, _pw("tremor", HOME)) == "", "fixture: tremor on HOME legal")
+	check(Rules.legal(g.state, _pw("overgrow", Vector2i(0, 1))) == "", "fixture: overgrow on the farm legal")
+	_g3_refused(g, _pw("mist", HOME), "mist before awaken (not owned)")
+	_g3_refused(g, _pw("nope", HOME), "unknown power")
+	_g3_refused(g, _pw("tremor", Vector2i(3, 0)), "tremor on a town 2 from every root")
+	_g3_refused(g, _pw("overgrow", Vector2i(-1, 0)), "overgrow on a camp 2 from every root")
+	_g3_refused(g, _pw("tremor", Vector2i(0, -1)), "tremor on a hex with no town")
+	_g3_refused(g, _pw("tremor", Vector2i(0, 1)), "tremor on a farm, not a home")
+	_g3_refused(g, _pw("overgrow", Vector2i(1, 0)), "overgrow on a NATURAL hex")
+	g.state.used.append("tremor")
+	_g3_refused(g, _pw("tremor", HOME), "tremor already used this turn")
+	g.state.used.clear()
+	g.state.energy = 0
+	_g3_refused(g, _pw("tremor", HOME), "tremor with 0 energy")
+	g.state.energy = 1
+	_g3_refused(g, _pw("overgrow", Vector2i(0, 1)), "overgrow (cost 2) with 1 energy")
+	g.state.energy = 2
+	check(Rules.legal(g.state, _pw("overgrow", Vector2i(0, 1))) == "", "overgrow legal with exactly 2 energy")
+
+	var all := _g3_town_map()
+	_set_intent(all, 0, Rules.IDLE, null)
+	var ga: Game = _g3_game(all)
+	_g3_refused(ga, _pw("mist", HOME), "mist on a town whose intent is idle")
+	_g3_refused(ga, _pw("mist", Vector2i(0, -1)), "mist on a hex with no town")
+	_g3_refused(ga, _pw("flood", Vector2i(1, 0)), "flood where no river touches")
+
+
+# 4. tremor, damage, leave
+func _g3_tremor() -> void:
+	var s := _g3_town_map()
+	Rules.apply(s, _pw("tremor", HOME))
+	check(s.towns[0].resolve == 4 and s.towns[0].hit, "tremor: -2 and hit (got %s)" % [s.towns[0]])
+	check(s.towns[0].alive, "tremor: town still alive at 4")
+	check(s.energy == 9 and s.used == ["tremor"], "tremor: pays 1, marked used")
+	check(not s.events.is_empty(), "tremor: an event is logged")
+	check(s.towns[1].resolve == 6 and not s.towns[1].hit, "tremor: other town untouched")
+	check(s.phase == GameState.Phase.POWERS, "tremor: still POWERS")
+
+	var l := _g3_town_map()
+	l.towns[0]["resolve"] = 1
+	l.worked[Vector2i(0, 1)] = 1
+	Rules.apply(l, _pw("tremor", HOME))
+	var t: Dictionary = l.towns[0]
+	check(t.resolve == 0, "tremor at 1: resolve 0, never below (got %d)" % t.resolve)
+	check(not t.alive, "resolve 0: the town leaves")
+	check(t.intent == {"kind": "idle", "target": null}, "leave: intent idle (got %s)" % [t.intent])
+	check(_imp_at(l, HOME, MapData.Kind.VILLAGE, MapData.State.RUINED) and l.map.surface[HOME] == MapData.Surface.DIRT, "leave: village RUINED on DIRT")
+	check(_imp_at(l, Vector2i(0, 1), MapData.Kind.FARM, MapData.State.RUINED) and l.map.surface[Vector2i(0, 1)] == MapData.Surface.FARMLAND, "leave: farm RUINED on FARMLAND")
+	check(_imp_at(l, Vector2i(-1, 0), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED) and l.map.surface[Vector2i(-1, 0)] == MapData.Surface.CLEARED, "leave: camp RUINED on CLEARED")
+	check(not l.owner.has(Vector2i(0, 1)) and not l.owner.has(Vector2i(-1, 0)) and not l.worked.has(Vector2i(0, 1)), "leave: owner/worked erased")
+	check(_has_imp(l, Vector2i(4, 0), MapData.Kind.FARM) and l.owner.get(Vector2i(4, 0), -1) == 1, "leave: other town's farm untouched")
+	check(l.phase == GameState.Phase.POWERS and l.result == GameState.Result.NONE, "leave: a town remains, no end")
+	check(_roots_ok(l), "leave: root invariant")
+	l.used.clear()
+	check(Rules.legal(l, _pw("tremor", HOME)) != "", "a ruined town's home is no longer a tremor target")
+
+	var d := _g3_town_map()
+	Rules.damage(d, d.towns[1], 2)
+	check(d.towns[1].resolve == 4 and d.towns[1].hit and d.towns[1].alive, "damage: -2, hit")
+	Rules.damage(d, d.towns[1], 10)
+	check(d.towns[1].resolve == 0 and not d.towns[1].alive, "damage past 0: resolve 0, leaves")
+	check(_imp_at(d, Vector2i(4, 0), MapData.Kind.FARM, MapData.State.RUINED) and not d.owner.has(Vector2i(4, 0)), "damage -> leave ruins its farm")
+	check(d.towns[0].alive and d.towns[0].resolve == 6 and not d.towns[0].hit, "damage: town 0 untouched")
+
+
+# 5. mist
+func _g3_mist() -> void:
+	var s := _g3_town_map()
+	s.towns[0]["resolve"] = 3
+	check(Rules.legal(s, _pw("mist", HOME)) == "", "fixture: mist legal on a farming town")
+	Rules.apply(s, _pw("mist", HOME))
+	check(s.towns[0].intent == {"kind": "idle", "target": null}, "mist: intent idle")
+	check(s.towns[0].hit, "mist: hit")
+	check(s.energy == 9 and s.used == ["mist"], "mist: pays 1, marked used")
+	check(Rules.legal(s, _pw("mist", HOME)) != "", "mist refused on an idle town (and used)")
+	Rules.resolve_settlers(s)
+	check(not s.map.improvements.has(Vector2i(0, -1)) and not s.owner.has(Vector2i(0, -1)), "mist: the town built nothing")
+	check(s.towns[0].resolve == 3, "mist: no recovery that resolve (got %d)" % s.towns[0].resolve)
+	check(s.phase == GameState.Phase.GROWTH and s.turn == 2, "mist: the game goes on")
+
+
+## Root (0, 0) FOREST; town 0 at (1, -1) (resolve 4) with farm (1, 0) and camp (0, -1); (-1, 0) SCARRED;
+## (-1, 1) ruined camp, no owner; (0, 1) NATURAL meadow; town 1 at (4, 0) (resolve 4).
+func _g3_over_map() -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, -1): MEADOW, Vector2i(1, 0): MEADOW, Vector2i(0, -1): FOREST,
+		Vector2i(-1, 0): MEADOW, Vector2i(-1, 1): FOREST, Vector2i(0, 1): MEADOW, Vector2i(4, 0): MEADOW})
+	s.roots[Vector2i(0, 0)] = true
+	Rules.new_town(s, Vector2i(1, -1))
+	Rules.new_town(s, Vector2i(4, 0))
+	s.towns[0]["resolve"] = 4
+	s.towns[1]["resolve"] = 4
+	_farm(s, Vector2i(1, 0), 0)
+	_camp(s, Vector2i(0, -1), 0)
+	s.map.surface[Vector2i(-1, 0)] = MapData.Surface.SCARRED
+	_put(s, Vector2i(-1, 1), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED)
+	_g3_ready(s)
+	return s
+
+
+# 6. overgrow
+func _g3_overgrow() -> void:
+	for c in [Vector2i(1, 0), Vector2i(0, -1)]:
+		var s := _g3_over_map()
+		Rules.apply(s, _pw("overgrow", c))
+		check(not s.map.improvements.has(c) and s.map.surface[c] == MapData.Surface.NATURAL, "overgrow live %s: improvement gone, NATURAL" % c)
+		check(not s.owner.has(c) and not s.worked.has(c), "overgrow live %s: owner/worked erased" % c)
+		check(s.towns[0].resolve == 3 and s.towns[0].hit, "overgrow live %s: owner -1 and hit" % c)
+		check(s.towns[1].resolve == 4 and not s.towns[1].hit, "overgrow live %s: other town untouched" % c)
+		check(s.energy == 8 and s.used == ["overgrow"], "overgrow: pays 2, marked used")
+		check(_roots_ok(s), "overgrow: root invariant")
+
+	for c in [Vector2i(-1, 0), Vector2i(-1, 1)]:
+		var s := _g3_over_map()
+		Rules.apply(s, _pw("overgrow", c))
+		check(not s.map.improvements.has(c) and s.map.surface[c] == MapData.Surface.NATURAL, "overgrow scar/ruin %s: NATURAL, nothing on it" % c)
+		check(s.towns.all(func(t): return t.resolve == 4 and not t.hit), "overgrow scar/ruin %s: no town changes" % c)
+		check(_has_imp(s, Vector2i(1, 0), MapData.Kind.FARM) and _has_imp(s, Vector2i(0, -1), MapData.Kind.LUMBER_CAMP), "overgrow %s: other hexes untouched" % c)
+
+	var n := _g3_over_map()
+	check(Rules.legal(n, _pw("overgrow", Vector2i(0, 1))) != "", "overgrow refused on a NATURAL hex")
+	check(Rules.legal(n, _pw("overgrow", Vector2i(1, -1))) != "", "overgrow refused on a village (DIRT)")
+
+	var k := _g3_over_map()
+	k.towns[0]["resolve"] = 1
+	Rules.apply(k, _pw("overgrow", Vector2i(1, 0)))
+	check(not k.towns[0].alive and k.towns[0].resolve == 0, "overgrow at resolve 1: the town leaves")
+	check(_imp_at(k, Vector2i(0, -1), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED) and _imp_at(k, Vector2i(1, -1), MapData.Kind.VILLAGE, MapData.State.RUINED),
+		"overgrow -> leave: its camp and village RUINED")
+	check(k.map.surface[Vector2i(1, 0)] == MapData.Surface.NATURAL and not k.map.improvements.has(Vector2i(1, 0)), "overgrow -> leave: the overgrown hex stays NATURAL")
+
+
+## Root and target T = (0, 0) FOREST, a river on its edge to (1, -1) (if river). Town 0 at (2, 0) owns farm
+## (1, 0) and camp (1, -1); town 1 at (-2, 0) owns farm (-1, 0); town 2 at (-3, 3) owns farm (-2, 2)
+## (2 from T); town 3's village at (-1, 1), next to T. A ruined farm (0, -1), no owner. All resolve 5.
+func _g3_flood_map(river: bool) -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(1, -1): FOREST, Vector2i(-1, 0): MEADOW,
+		Vector2i(2, 0): MEADOW, Vector2i(-2, 0): MEADOW, Vector2i(-1, 1): MEADOW, Vector2i(-3, 3): MEADOW,
+		Vector2i(-2, 2): MEADOW, Vector2i(0, -1): MEADOW})
+	s.roots[Vector2i(0, 0)] = true
+	for h in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(-3, 3), Vector2i(-1, 1)]:
+		Rules.new_town(s, h)
+	for t in s.towns:
+		t["resolve"] = 5
+	_farm(s, Vector2i(1, 0), 0)
+	_camp(s, Vector2i(1, -1), 0)
+	_farm(s, Vector2i(-1, 0), 1)
+	_farm(s, Vector2i(-2, 2), 2)
+	_put(s, Vector2i(0, -1), MapData.Kind.FARM, MapData.State.RUINED)
+	if river:
+		s.map.rivers.edges[Hex.edge_between(Vector2i(0, 0), Vector2i(1, -1))] = 0
+	_g3_ready(s)
+	return s
+
+
+# 7. flood
+func _g3_flood() -> void:
+	var dry := _g3_flood_map(false)
+	check(Rules.legal(dry, _pw("flood", Vector2i(0, 0))) != "", "flood refused where no river touches")
+	var s := _g3_flood_map(true)
+	check(s.map.rivers.touches(Vector2i(0, 0)), "fixture: a river touches the target")
+	check(Rules.legal(s, _pw("flood", Vector2i(0, 0))) == "", "flood legal on a river hex in range")
+	Rules.apply(s, _pw("flood", Vector2i(0, 0)))
+	check(s.energy == 7 and s.used == ["flood"], "flood: pays 3, marked used")
+	check(_imp_at(s, Vector2i(1, 0), MapData.Kind.FARM, MapData.State.RUINED) and s.map.surface[Vector2i(1, 0)] == MapData.Surface.FARMLAND, "flood: town 0's farm RUINED, FARMLAND")
+	check(_imp_at(s, Vector2i(1, -1), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED) and s.map.surface[Vector2i(1, -1)] == MapData.Surface.CLEARED, "flood: town 0's camp RUINED, CLEARED")
+	check(_imp_at(s, Vector2i(-1, 0), MapData.Kind.FARM, MapData.State.RUINED), "flood: town 1's farm RUINED")
+	for c in [Vector2i(1, 0), Vector2i(1, -1), Vector2i(-1, 0)]:
+		check(not s.owner.has(c) and not s.worked.has(c), "flood: owner/worked erased at %s" % c)
+	check(s.towns[0].resolve == 3 and s.towns[0].hit, "flood: town 0 lost two hexes, -2 once (got %d)" % s.towns[0].resolve)
+	check(s.towns[1].resolve == 3 and s.towns[1].hit, "flood: town 1 lost one hex, -2")
+	check(s.towns[2].resolve == 5 and not s.towns[2].hit, "flood: town 2 (farm 2 away) unchanged, not hit")
+	check(s.towns[3].resolve == 5 and not s.towns[3].hit, "flood: town 3 (village next to T) unchanged, not hit")
+	check(_has_imp(s, Vector2i(-2, 2), MapData.Kind.FARM) and s.owner.get(Vector2i(-2, 2), -1) == 2 and s.worked.get(Vector2i(-2, 2), -1) == 0, "flood: a farm 2 away is untouched")
+	check(_has_imp(s, Vector2i(-1, 1), MapData.Kind.VILLAGE) and _has_imp(s, Vector2i(2, 0), MapData.Kind.VILLAGE), "flood: villages stay COMPLETE")
+	check(_imp_at(s, Vector2i(0, -1), MapData.Kind.FARM, MapData.State.RUINED), "flood: an un-owned ruin stays a ruin")
+	check(s.roots.has(Vector2i(0, 0)) and _roots_ok(s), "flood: the root stays")
+	check(s.towns.all(func(t): return t.alive), "flood: every town still alive")
+
+
+# 8. income
+func _g3_income() -> void:
+	var want := [1, 1, 2, 2]
+	for n in 4:
+		var s := _tiny({Vector2i(0, 0): MEADOW, Vector2i(1, 0): FOREST, Vector2i(2, 0): FOREST, Vector2i(3, 0): FOREST})
+		s.next_wave = Rules.WAVES.size() - 1  # a wave still pending: no win at step 6
+		s.roots[Vector2i(0, 0)] = true
+		for i in n:
+			s.roots[Vector2i(1 + i, 0)] = true
+		s.phase = GameState.Phase.POWERS
+		s.energy = 0
+		check(Rules.income(s) == want[n], "income with %d rooted forests = %d (got %d)" % [n, want[n], Rules.income(s)])
+		Rules.resolve_settlers(s)
+		check(s.energy == want[n], "step 7: %d rooted forests -> +%d energy (got %d)" % [n, want[n], s.energy])
+		check(s.turn == 2 and s.phase == GameState.Phase.GROWTH and s.result == GameState.Result.NONE, "income: next turn (%d forests)" % n)
+
+	var t := _tiny({Vector2i(0, 0): MEADOW, Vector2i(1, 0): FOREST, Vector2i(2, 0): FOREST, Vector2i(3, 0): MEADOW})
+	for c in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0)]:
+		t.roots[c] = true
+	Rules.new_town(t, Vector2i(3, 0))
+	_set_intent(t, 0, Rules.CLEAR, Vector2i(2, 0))
+	t.phase = GameState.Phase.POWERS
+	t.energy = 0
+	check(Rules.income(t) == 2, "fixture: 2 rooted forests before the resolve")
+	Rules.resolve_settlers(t)
+	check(not t.roots.has(Vector2i(2, 0)), "fixture: the Clear tore the root")
+	check(t.energy == 1, "a root torn during the resolve doesn't count: +1 (got %d)" % t.energy)
+
+
+# 9. end check
+func _g3_end_check() -> void:
+	# scars: lose at 4 * scars >= land (OCEAN not land)
+	for pair in [[8, 2], [9, 3]]:
+		var land: int = pair[0]
+		var k: int = pair[1]
+		for scars in [k - 1, k]:
+			var rows := {}
+			for q in land:
+				rows[Vector2i(q, 0)] = MEADOW
+			var s := _tiny(rows)
+			s.next_wave = Rules.WAVES.size() - 1
+			s.roots[Vector2i(0, 0)] = true
+			s.phase = GameState.Phase.POWERS
+			for i in scars:
+				s.map.surface[Vector2i(land - 1 - i, 0)] = MapData.Surface.SCARRED
+			Rules.end_check(s, false)
+			if scars == k:
+				check(s.phase == GameState.Phase.OVER and s.result == GameState.Result.LOSE and s.reason != "", "%d scars of %d land: lose" % [scars, land])
+			else:
+				check(s.phase == GameState.Phase.POWERS and s.result == GameState.Result.NONE and s.reason == "", "%d scars of %d land: not over" % [scars, land])
+
+	# roots run out: a Farm tears the last root; OVER at step 6 stops step 7
+	var r := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	Rules.new_town(r, HOME)
+	r.roots[Vector2i(1, 0)] = true
+	_set_intent(r, 0, Rules.FARM, Vector2i(1, 0))
+	r.phase = GameState.Phase.POWERS
+	r.energy = 4
+	Rules.resolve_settlers(r)
+	check(_has_imp(r, Vector2i(1, 0), MapData.Kind.FARM) and r.roots.is_empty(), "fixture: the farm tore the last root")
+	check(r.phase == GameState.Phase.OVER and r.result == GameState.Result.LOSE and r.reason != "", "no roots after the resolve: lose")
+	check(r.turn == 1 and r.energy == 4, "OVER at step 6: turn not advanced, no income (turn %d, energy %d)" % [r.turn, r.energy])
+	var nr := _tiny({HOME: MEADOW})
+	nr.next_wave = Rules.WAVES.size() - 1
+	Rules.end_check(nr, false)
+	check(nr.result == GameState.Result.LOSE, "end_check with no roots: lose")
+
+	# the last turn
+	for turn in [11, 12]:
+		var s := _tiny({HOME: MEADOW, Vector2i(3, 0): FOREST})
+		Rules.new_town(s, HOME)
+		s.roots[Vector2i(3, 0)] = true
+		s.turn = turn
+		s.phase = GameState.Phase.POWERS
+		s.energy = 0
+		if turn == 12:
+			Rules.end_check(s, false)
+			check(s.phase == GameState.Phase.POWERS and s.result == GameState.Result.NONE, "turn 12, not final: no lose")
+		Rules.resolve_settlers(s)
+		if turn == 12:
+			check(s.phase == GameState.Phase.OVER and s.result == GameState.Result.LOSE and s.reason != "", "turn-12 resolve with a live town: lose")
+			check(s.turn == 12 and s.energy == 0, "turn-12 lose: turn not advanced, no income")
+		else:
+			check(s.phase == GameState.Phase.GROWTH and s.result == GameState.Result.NONE and s.turn == 12, "turn-11 resolve: the game goes on")
+			check(s.energy == 1, "turn-11 resolve: income +1")
+
+	# win: tremor makes the last town leave after the last wave
+	for pending in [false, true]:
+		var w := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST})
+		Rules.new_town(w, HOME)
+		w.towns[0]["resolve"] = 2
+		w.roots[Vector2i(1, 0)] = true
+		if pending:
+			w.next_wave = Rules.WAVES.size() - 1
+		_g3_ready(w)
+		Rules.apply(w, _pw("tremor", HOME))
+		check(not w.towns[0].alive, "fixture: the last town left (pending wave %s)" % pending)
+		if pending:
+			check(w.phase == GameState.Phase.POWERS and w.result == GameState.Result.NONE, "no win while a wave is pending")
+		else:
+			check(w.phase == GameState.Phase.OVER and w.result == GameState.Result.WIN and w.reason != "", "last town leaves, all waves done: win mid-turn")
+			check(w.turn == 1, "win mid-turn: turn unchanged")
+			check(Rules.legal(w, _pw("overgrow", HOME)) != "" and Rules.legal(w, _gather()) != "", "after the win every action is refused")
+
+	# lose beats win
+	var nb := _tiny({HOME: MEADOW})
+	Rules.end_check(nb, false)
+	check(nb.result == GameState.Result.LOSE, "no towns, waves done, no roots: lose beats win")
+	var sb := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(3, 0): MEADOW})
+	sb.roots[Vector2i(0, 0)] = true
+	var wb := sb.clone()
+	Rules.end_check(wb, false)
+	check(wb.result == GameState.Result.WIN and wb.phase == GameState.Phase.OVER, "fixture: no towns, waves done, a root, no scars: win")
+	sb.map.surface[Vector2i(3, 0)] = MapData.Surface.SCARRED
+	Rules.end_check(sb, false)
+	check(sb.result == GameState.Result.LOSE, "no towns, waves done, 1 scar of 4 land: lose beats win")
+
+
+# 10. Game: undo
+func _g3_undo() -> void:
+	var s0 := _g3_town_map()
+	s0.phase = GameState.Phase.GROWTH
+	var g: Game = _g3_game(s0)
+	var st: GameState = g.state
+	var m: MapData = g.state.map
+	var d0: int = g.state.digest()
+	var snap_d: int = g.snapshot.digest()
+	check(d0 == s0.digest(), "fixture: game state equals the built state")
+	check(not g.undo(), "undo with an empty log: false")
+	var a1 := _gather()
+	var a2 := _pw("tremor", HOME)
+	var a3 := _pw("overgrow", Vector2i(0, 1))
+	check(g.act(a1), "act gather")
+	check(g.log.size() == 1, "act appends to the log")
+	check(g.undo(), "undo: true")
+	check(g.state.digest() == d0 and g.log.is_empty(), "act + undo restores the turn-start digest")
+	check(g.act(a1) and g.undo() and g.state.digest() == d0, "act, undo, act, undo")
+	check(is_same(g.state, st) and is_same(g.state.map, m), "same state and map objects after undo")
+	check(g.act(a1) and g.act(a2) and g.act(a3), "three acts")
+	check(g.snapshot.digest() == snap_d, "acts don't change the snapshot")
+	check(g.undo(), "undo after three acts")
+	var replay := s0.clone()
+	Rules.apply(replay, a1)
+	Rules.apply(replay, a2)
+	check(g.state.digest() == replay.digest(), "undo pops only the last act: equals acts 1-2 replayed")
+	check(g.log == [a1, a2], "log holds acts 1-2")
+	check(is_same(g.state, st) and is_same(g.state.map, m), "same objects after acts and undo")
+	check(g.end_turn(), "end_turn in POWERS")
+	check(is_same(g.state, st) and is_same(g.state.map, m), "same objects after end_turn")
+	check(g.log.is_empty() and g.snapshot.digest() == g.state.digest(), "end_turn: log cleared, snapshot = state")
+	check(g.state.turn == 2, "end_turn: turn 2")
+	check(not g.undo(), "undo after end_turn: false")
+
+	var w := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST})
+	Rules.new_town(w, HOME)
+	w.towns[0]["resolve"] = 2
+	w.roots[Vector2i(1, 0)] = true
+	_g3_ready(w)
+	w.phase = GameState.Phase.GROWTH
+	var gw: Game = _g3_game(w)
+	check(gw.act(_gather()) and gw.act(_pw("tremor", HOME)), "winning acts")
+	check(gw.state.result == GameState.Result.WIN, "fixture: the tremor won")
+	check(gw.undo(), "undo after a winning play: true")
+	check(gw.state.phase == GameState.Phase.POWERS and gw.state.result == GameState.Result.NONE and gw.state.reason == "", "undo a win: POWERS, no result")
+	check(gw.state.towns[0].alive and gw.state.towns[0].resolve == 2, "undo a win: the town is back")
+
+
+# 11a. preview cache
+func _g3_preview_cache() -> void:
+	var s := _g3_town_map()
+	s.phase = GameState.Phase.GROWTH
+	var g: Game = _g3_game(s)
+	check(g.act(_gather()), "fixture: gather")
+	var d: int = g.state.digest()
+	var p1: int = g.preview().digest()
+	check(g.state.digest() == d, "preview leaves the state alone")
+	check(not is_same(g.preview(), g.state), "preview is not the state")
+	check(g.preview().digest() == p1, "preview twice: same")
+	check(g.act(_pw("tremor", HOME)), "fixture: tremor")
+	var p2: int = g.preview().digest()
+	var want: GameState = g.state.clone()
+	Rules.resolve_settlers(want)
+	check(p2 == want.digest(), "preview after an act reflects it")
+	check(p2 != p1, "preview after an act differs from before it")
+	check(g.undo(), "fixture: undo")
+	check(g.preview().digest() == p1, "preview after undo equals the earlier one")
+
+
+## Scripted play from Game.start(sd) until OVER (cap 15 turns): Spread on the first legal target in
+## (q, r) order, else Gather; each power in sorted order on its first legal target; then the preview
+## must equal the outcome of end_turn.
+func _g3_play(sd: int) -> Dictionary:
+	var g: Game = Game.new()
+	g.start(sd)
+	var keys: Array = g.state.map.terrain.keys()
+	keys.sort()
+	var turns := 0
+	while g.state.phase != GameState.Phase.OVER and turns < 15:
+		turns += 1
+		var growth := _gather()
+		for c in keys:
+			if Rules.legal(g.state, _spread(c)) == "":
+				growth = _spread(c)
+				break
+		check(g.act(growth), "play seed %d turn %d: growth %s" % [sd, g.state.turn, growth])
+		var ids: Array = g.state.powers.duplicate()
+		ids.sort()
+		for id in ids:
+			for c in keys:
+				if g.state.phase != GameState.Phase.POWERS:
+					break
+				var a := _pw(id, c)
+				if Rules.legal(g.state, a) == "":
+					check(g.act(a), "play seed %d: act %s" % [sd, a])
+					break
+		if g.state.phase == GameState.Phase.OVER:
+			break
+		var before: int = g.state.digest()
+		var p: int = g.preview().digest()
+		check(g.state.digest() == before, "play seed %d turn %d: preview leaves the state alone" % [sd, g.state.turn])
+		check(g.end_turn(), "play seed %d turn %d: end_turn" % [sd, g.state.turn])
+		check(g.state.digest() == p, "play seed %d turn %d: preview == outcome" % [sd, g.state.turn - 1])
+		check(_roots_ok(g.state), "play seed %d: root invariant" % sd)
+	return {"turns": turns, "result": g.state.result, "reason": g.state.reason, "digest": g.state.digest(),
+		"over": g.state.phase == GameState.Phase.OVER}
+
+
+# 11b. preview == outcome on real maps
+func _g3_preview_real_maps() -> void:
+	for sd in 10:
+		var r := _g3_play(sd)
+		check(r.over, "play seed %d: game over within 15 turns" % sd)
+		print("g3 seed %d: %d turns, result %s, reason: %s" % [sd, r.turns, GameState.Result.keys()[r.result], r.reason])
+
+
+# 12. determinism
+func _g3_determinism() -> void:
+	for sd in [0, 3, 7]:
+		var a := _g3_play(sd)
+		var b := _g3_play(sd)
+		check(a == b, "same scripted game twice gives the same digest, result and reason (seed %d)" % sd)
