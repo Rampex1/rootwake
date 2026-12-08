@@ -13,11 +13,13 @@ mechanics wholesale from any existing game.
 - Run: `godot --path .` (or open `project.godot` in the Godot editor)
 - Tests: `godot --headless --path . --script res://tests/test_island.gd` (exit 1 on failure)
 - Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png`
+- Perf check (windowed, fullscreens itself; exits 1 over budget): `godot --path . --disable-vsync -- --perf=12`
 - After adding/renaming files: `godot --headless --import`
 
 ## Layout
 - `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0
 - `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
+- `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth. Pure data.
 - `scripts/board_view.gd`: renders tiles and props, picking, highlights. No rules.
 - `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field
 - `scripts/main.gd`: wires it together; `main.tscn` holds lighting and environment (tweak in the editor)

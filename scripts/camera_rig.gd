@@ -52,6 +52,13 @@ func _key(a: Key, b: Key) -> float:
 	return 1.0 if Input.is_key_pressed(a) or Input.is_key_pressed(b) else 0.0
 
 
+## Jump to a zoom level with no smoothing (used by the perf harness).
+func snap_zoom(z: float) -> void:
+	_zoom = clampf(z, zoom_range.x, zoom_range.y)
+	_target_zoom = _zoom
+	_apply()
+
+
 func _zoom_by(f: float) -> void:
 	_target_zoom = clampf(_target_zoom * f, zoom_range.x, zoom_range.y)
 

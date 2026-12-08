@@ -1,0 +1,83 @@
+extends RefCounted
+## The map: single source of truth for terrain, surface, rivers and improvements. Pure data.
+## Game code changes it, then calls board.refresh(c); views only read it.
+## Use via `const MapData = preload("res://scripts/map_data.gd")`.
+
+const MapData = preload("res://scripts/map_data.gd")  # self, for typed static returns
+const Hex = preload("res://scripts/hex.gd")
+const Island = preload("res://scripts/island.gd")
+const T = Island.T
+
+enum Surface { NATURAL, DIRT, FARMLAND, CLEARED, SCARRED }
+enum Kind { VILLAGE, FARM, LUMBER_CAMP, DOCK }
+enum State { BUILDING, COMPLETE, RUINED }
+
+## Land heights per terrain (from the approved prototype renders).
+const BASE_H := {T.BEACH: 0.04, T.MARSH: 0.07, T.MEADOW: 0.16, T.FOREST: 0.18, T.HILLS: 0.3, T.MOUNTAIN: 0.4}
+const HEIGHT_RADIUS := 12  # heights extend past the map: the warped mesh samples beyond radius 9
+const FLOOR := -2.2
+
+
+class Improvement:
+	var kind: int
+	var state: int
+	var turn := 0  # layout rotated by turn * 60 degrees
+
+	func _init(k: int, s: int, t := 0) -> void:
+		kind = k
+		state = s
+		turn = t
+
+
+class RiverData:
+	var edges := {}  # Vector3i edge key -> path index
+	var paths := []  # Array of corner-key arrays, source -> sea
+
+
+var seed: int
+var radius: int
+var terrain := {}       # Vector2i -> T; fixed after generation
+var surface := {}       # Vector2i -> Surface
+var rivers := RiverData.new()
+var improvements := {}  # Vector2i -> Improvement
+var _height := {}       # Vector2i -> float, for every hex within HEIGHT_RADIUS
+
+
+static func generate(seed: int, radius: int) -> MapData:
+	var m := MapData.new()
+	m.seed = seed
+	m.radius = radius
+	m.terrain = Island.generate(seed, radius)
+	for c in m.terrain:
+		m.surface[c] = Surface.NATURAL
+	m._compute_heights()
+	return m
+
+
+## Height of a hex before relief and noise. Same source for mesh and rivers.
+func base_height(c: Vector2i) -> float:
+	return _height.get(c, FLOOR)
+
+
+func _compute_heights() -> void:
+	# Land: per-terrain height. Ocean: shelf that drops with hex distance to the nearest land (BFS).
+	var shore := {}
+	var queue: Array[Vector2i] = []
+	for c in terrain:
+		if terrain[c] != T.OCEAN:
+			shore[c] = 0
+			queue.append(c)
+	var i := 0
+	while i < queue.size():
+		var c := queue[i]
+		i += 1
+		for n in Hex.neighbors(c):
+			if not shore.has(n) and Hex.distance(n, Vector2i.ZERO) <= HEIGHT_RADIUS:
+				shore[n] = shore[c] + 1
+				queue.append(n)
+	for c in Hex.spiral(Vector2i.ZERO, HEIGHT_RADIUS):
+		var t: int = terrain.get(c, T.OCEAN)
+		if t != T.OCEAN:
+			_height[c] = BASE_H[t]
+		else:
+			_height[c] = clampf(-0.3 - 0.45 * (shore.get(c, 99) - 1), FLOOR, -0.3)

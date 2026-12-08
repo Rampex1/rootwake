@@ -3,6 +3,7 @@ extends SceneTree
 
 const Hex = preload("res://scripts/hex.gd")
 const Island = preload("res://scripts/island.gd")
+const MapData = preload("res://scripts/map_data.gd")
 
 var fails := 0
 
@@ -33,6 +34,30 @@ func _init() -> void:
 			if Hex.distance(c, Vector2i.ZERO) == 9:
 				check(tiles[c] == Island.T.OCEAN, "edge is ocean (seed %d)" % seed)
 		check(land >= 60 and land <= 220, "land count %d (seed %d)" % [land, seed])
+
+	# MapData: deterministic, wraps today's terrain, heights from one source
+	for seed in 30:
+		var a := MapData.generate(seed, 9)
+		var b := MapData.generate(seed, 9)
+		check(a.terrain == b.terrain and a.surface == b.surface and a._height == b._height,
+			"MapData deterministic (seed %d)" % seed)
+		check(a.terrain == Island.generate(seed, 9), "MapData terrain = Island (seed %d)" % seed)
+		check(a.surface.size() == a.terrain.size() and a.improvements.is_empty(), "MapData defaults (seed %d)" % seed)
+		for c in Hex.spiral(Vector2i.ZERO, MapData.HEIGHT_RADIUS):
+			var t: int = a.terrain.get(c, Island.T.OCEAN)
+			var h := a.base_height(c)
+			if t != Island.T.OCEAN:
+				check(h == MapData.BASE_H[t], "land height %s (seed %d)" % [c, seed])
+			else:
+				check(h <= -0.3 and h >= MapData.FLOOR, "ocean height %s (seed %d)" % [c, seed])
+	var m := MapData.generate(7, 9)
+	check(m.base_height(Vector2i(40, 0)) == MapData.FLOOR, "height beyond radius 12 is the floor")
+	for c in m.terrain:  # ocean right next to land is the shallowest shelf
+		if m.terrain[c] == Island.T.OCEAN:
+			for n in Hex.neighbors(c):
+				if m.terrain.get(n, Island.T.OCEAN) != Island.T.OCEAN:
+					check(is_equal_approx(m.base_height(c), -0.3), "shelf next to land %s" % c)
+					break
 
 	# picking: a ray straight down onto each land tile hits that tile
 	var board = preload("res://scripts/board_view.gd").new()
