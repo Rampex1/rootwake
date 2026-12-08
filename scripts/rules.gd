@@ -23,6 +23,13 @@ const CLEAR := "clear"
 const IDLE := "idle"
 const OVERWORK_TURNS := 3  # a farm worked this many turns scars its hex
 const FARMS_WANTED := 2  # a town farms before it clears while it has fewer farms than this
+const GATHER_ENERGY := 3
+const AWAKEN_ENERGY := 1
+const RANGE := 1  # a power's target is within this many hexes of a root
+const POWERS := {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost": 1}, "flood": {"cost": 3}}
+const TREMOR_DAMAGE := 2
+const FLOOD_DAMAGE := 2
+const OVERGROW_DAMAGE := 1
 
 
 static func new_game(seed: int) -> GameState:
@@ -258,11 +265,16 @@ static func resolve_settlers(s: GameState) -> void:
 	if s.next_wave < WAVES.size() and WAVES[s.next_wave][0] == s.turn:
 		s.next_wave += 1
 	s.landings.clear()
-	# 6. end check: G3
+	# 6. end check
+	end_check(s, true)
+	if s.phase == GameState.Phase.OVER:
+		assert_roots(s)
+		return
 	# 7. next turn
 	s.turn += 1
 	s.used.clear()
 	s.phase = GameState.Phase.GROWTH
+	s.energy += income(s)
 	roll_landings(s)
 	for l in s.landings:
 		s.events.append("settlers will land at %s" % l.hex)
@@ -294,3 +306,175 @@ static func _nearest_landing(s: GameState, from: Vector2i) -> Variant:
 static func _imp_is(m: MapData, c: Vector2i, kind: int) -> bool:
 	var i: Variant = m.improvements.get(c)
 	return i != null and i.kind == kind and i.state == MapData.State.COMPLETE
+
+
+# --- Spirit (design §5.3 Turn order, Resolve, End check, Test powers) ---
+
+## Why `action` can't be taken now, or "" if it can.
+static func legal(s: GameState, a: Dictionary) -> String:
+	var m := s.map
+	if s.phase == GameState.Phase.OVER:
+		return "the game is over"
+	var c: Variant = a.get("target")
+	if a.type == "growth":
+		if s.phase != GameState.Phase.GROWTH:
+			return "growth is already chosen this turn"
+		match a.option:
+			"gather":
+				return ""
+			"awaken":
+				return "" if not s.draft.is_empty() else "no powers left to awaken"
+			"spread":
+				if not c is Vector2i or not is_soil(m, c) or m.surface[c] != MapData.Surface.NATURAL or m.improvements.has(c):
+					return "roots grow only in untouched forest, meadow or hills"
+				if s.roots.has(c):
+					return "already rooted"
+				if not Hex.neighbors(c).any(func(n): return s.roots.has(n)):
+					return "roots spread only next to a root"
+				return ""
+		return "unknown growth option"
+	if a.type != "power":
+		return "unknown action"
+	if s.phase != GameState.Phase.POWERS:
+		return "choose growth first"
+	var id: String = a.id
+	if not id in s.powers:
+		return "%s is not awakened" % id
+	if id in s.used:
+		return "%s was already used this turn" % id
+	if POWERS[id].cost > s.energy:
+		return "not enough energy"
+	if not c is Vector2i or not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
+		return "out of range: target a hex within %d of a root" % RANGE
+	match id:
+		"tremor":
+			return "" if _town_at(s, c) != null else "tremor targets a town"
+		"mist":
+			var t: Variant = _town_at(s, c)
+			return "" if t != null and t.intent.kind != IDLE else "mist targets a town about to act"
+		"overgrow":
+			return "" if m.surface[c] in [MapData.Surface.CLEARED, MapData.Surface.FARMLAND, MapData.Surface.SCARRED] \
+				else "overgrow targets cleared, farmed or scarred land"
+		"flood":
+			return "" if m.rivers.touches(c) else "flood targets a hex by a river"
+	return "unknown power"
+
+
+## Takes a legal action.
+static func apply(s: GameState, a: Dictionary) -> void:
+	var why := legal(s, a)
+	assert(why == "", why)
+	var m := s.map
+	var c: Variant = a.get("target")
+	if a.type == "growth":
+		match a.option:
+			"gather":
+				s.energy += GATHER_ENERGY
+			"awaken":
+				s.powers.append(s.draft.pop_front())
+				s.energy += AWAKEN_ENERGY
+			"spread":
+				s.roots[c] = true
+		s.events.append("growth: %s%s" % [a.option, "" if c == null else " %s" % c])
+		s.phase = GameState.Phase.POWERS
+		assert_roots(s)
+		return
+	s.energy -= POWERS[a.id].cost
+	s.used.append(a.id)
+	s.events.append("%s on %s" % [a.id, c])
+	match a.id:
+		"tremor":
+			damage(s, _town_at(s, c), TREMOR_DAMAGE)
+		"mist":
+			var t: Dictionary = _town_at(s, c)
+			t.intent = {"kind": IDLE, "target": null}
+			t.hit = true
+		"overgrow":
+			if s.owner.has(c):
+				damage(s, s.towns[s.owner[c]], OVERGROW_DAMAGE)
+			s.owner.erase(c)
+			s.worked.erase(c)
+			m.clear_improvement(c, MapData.Surface.NATURAL)
+		"flood":
+			var lost := {}
+			for h in [c] + Hex.neighbors(c):
+				if s.owner.has(h):
+					lost[s.owner[h]] = true
+					_ruin(s, h)
+			var ids := lost.keys()
+			ids.sort()
+			for id in ids:
+				damage(s, s.towns[id], FLOOD_DAMAGE)
+	end_check(s, false)
+	assert_roots(s)
+
+
+## Town t loses n resolve and is hit; at 0 it leaves.
+static func damage(s: GameState, t: Dictionary, n: int) -> void:
+	t.resolve = maxi(0, t.resolve - n)
+	t.hit = true
+	s.events.append("town %d resolve %d" % [t.id, t.resolve])
+	if t.resolve == 0:
+		leave(s, t)
+
+
+## Town t gives up: its village and live improvements become ruins.
+static func leave(s: GameState, t: Dictionary) -> void:
+	t.alive = false
+	t.intent = {"kind": IDLE, "target": null}
+	_ruin(s, t.home)
+	var mine: Array = s.owner.keys().filter(func(c): return s.owner[c] == t.id)
+	for c in mine:
+		_ruin(s, c)
+	s.events.append("town %d leaves" % t.id)
+
+
+## Lose (scars, no roots, or towns left at the last turn) beats win (no towns, no waves left).
+static func end_check(s: GameState, final: bool) -> void:
+	var land := 0
+	var scars := 0
+	for c in s.map.terrain:
+		if s.map.terrain[c] != T.OCEAN:
+			land += 1
+			if s.map.surface[c] == MapData.Surface.SCARRED:
+				scars += 1
+	var live := s.towns.any(func(t): return t.alive)
+	var why := ""
+	if 4 * scars >= land:
+		why = "the land is too scarred (%d of %d hexes)" % [scars, land]
+	elif s.roots.is_empty():
+		why = "the spirit has no roots left"
+	elif final and s.turn >= LAST_TURN and live:
+		why = "the settlers outlasted the spirit"
+	if why != "":
+		s.result = GameState.Result.LOSE
+	elif not live and s.next_wave == WAVES.size():
+		why = "every town has left"
+		s.result = GameState.Result.WIN
+	else:
+		return
+	s.phase = GameState.Phase.OVER
+	s.reason = why
+	s.events.append("game over: %s" % why)
+
+
+## Energy gained at the start of a turn: 1, plus 1 per 2 rooted forests.
+static func income(s: GameState) -> int:
+	return 1 + s.roots.keys().filter(func(c): return s.map.terrain.get(c) == T.FOREST).size() / 2
+
+
+## The live town whose village is on c, or null.
+static func _town_at(s: GameState, c: Variant) -> Variant:
+	for t in s.towns:
+		if t.alive and t.home == c:
+			return t
+	return null
+
+
+## The improvement on c becomes a ruin (surface unchanged); no one owns or works it.
+static func _ruin(s: GameState, c: Vector2i) -> void:
+	var i: Variant = s.map.improvements.get(c)
+	if i != null:
+		s.map.set_improvement(c, MapData.Improvement.new(i.kind, MapData.State.RUINED, i.turn))
+	s.owner.erase(c)
+	s.worked.erase(c)

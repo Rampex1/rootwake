@@ -906,7 +906,8 @@ func _g2_fizzle() -> void:
 # 9. overwork
 func _g2_overwork() -> void:
 	var c := Vector2i(1, 0)
-	var s := _tiny({HOME: MEADOW, c: MEADOW})
+	var s := _tiny(_with_spare({HOME: MEADOW, c: MEADOW}))
+	_keep_going(s)
 	Rules.new_town(s, HOME)
 	_set_intent(s, 0, Rules.FARM, c)
 	Rules.resolve_settlers(s)
@@ -1131,7 +1132,8 @@ func _g2_next_turn() -> void:
 	var b := Vector2i(0, 1)
 	var landed := {}
 	for sd in 10:
-		var s := _tiny({HOME: MEADOW, a: MEADOW, b: MEADOW, Vector2i(6, 0): MEADOW}, sd)
+		var s := _tiny(_with_spare({HOME: MEADOW, a: MEADOW, b: MEADOW, Vector2i(6, 0): MEADOW}), sd)
+		_keep_going(s)
 		Rules.new_town(s, HOME)
 		Rules.new_town(s, Vector2i(6, 0))
 		s.towns[1].alive = false
@@ -1191,6 +1193,8 @@ func _g2_real_maps() -> void:
 			for t in s.towns:
 				if t.alive and t.intent.kind != Rules.IDLE:
 					ever_tried[t.id] = true
+			if s.phase == GameState.Phase.OVER:
+				break
 			var t0 := Time.get_ticks_usec()
 			Rules.resolve_settlers(s)
 			usec += Time.get_ticks_usec() - t0
@@ -1200,7 +1204,11 @@ func _g2_real_maps() -> void:
 		var scars: int = s.map.surface.values().count(MapData.Surface.SCARRED)
 		if scars > 0:
 			scarred_seeds += 1
-		check(s.towns.size() >= 3, "real map: >= 3 towns after 12 turns (seed %d, got %d)" % [sd, s.towns.size()])
+		# Since G3 the game can end early (no roots): only a game that saw wave 3 land must have 3 towns.
+		if s.next_wave >= 3:
+			check(s.towns.size() >= 3, "real map: >= 3 towns after 12 turns (seed %d, got %d)" % [sd, s.towns.size()])
+		else:
+			print("  seed %d: game over on turn %d before wave 3 (%s)" % [sd, s.turn, s.reason])
 		# A town can end owning nothing even with candidates left: overwork and spread (steps 2-3)
 		# scar its land, even a hex it built in the same resolve. So per town this is printed, not
 		# checked; the check below is over all towns that ever had a non-Idle intent.
@@ -1226,6 +1234,24 @@ func _g2_real_maps() -> void:
 	check(scarred_seeds >= 27, "real maps: scars on >= 27 of 30 seeds (got %d)" % scarred_seeds)
 	check(tried_owned * 10 >= tried_total * 9, "real maps: >= 90%% of towns with intents owned a hex at some point (%d of %d)" % [tried_owned, tried_total])
 	print("timing: resolve_settlers %.3f ms (avg of %d)" % [usec / 1000.0 / maxi(runs, 1), runs])
+
+
+## Since G3, step 6 ends a game with no roots, or with no towns once every wave is in. Tests that
+## look past step 6 add this far-off forest (4 hexes, so a scar or two stays under the 25% loss)
+## and root it, with the last wave still pending.
+const SPARE: Array[Vector2i] = [Vector2i(-6, 0), Vector2i(-6, 1), Vector2i(-5, 0), Vector2i(-5, -1)]
+
+
+func _with_spare(rows: Dictionary) -> Dictionary:
+	var out := rows.duplicate()
+	for c in SPARE:
+		out[c] = FOREST
+	return out
+
+
+func _keep_going(s: GameState) -> void:
+	s.roots[SPARE[0]] = true
+	s.next_wave = mini(s.next_wave, Rules.WAVES.size() - 1)
 
 
 ## G2 review: step order, scar order, dead towns, the farm count, roots under farms, events.
@@ -1267,7 +1293,8 @@ func _g2_review() -> void:
 	Rules.resolve_settlers(e)
 	check(_has_imp(e, Vector2i(1, 0), MapData.Kind.FARM) and not e.roots.has(Vector2i(1, 0)), "farming a rooted meadow tears the root")
 	# events: recovery and next intents are logged
-	var f := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	var f := _tiny(_with_spare({HOME: MEADOW, Vector2i(1, 0): MEADOW}))
+	_keep_going(f)
 	Rules.new_town(f, HOME)
 	f.towns[0]["resolve"] = 3
 	Rules.resolve_settlers(f)
