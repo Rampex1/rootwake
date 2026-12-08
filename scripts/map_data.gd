@@ -6,6 +6,7 @@ extends RefCounted
 const MapData = preload("res://scripts/map_data.gd")  # self, for typed static returns
 const Hex = preload("res://scripts/hex.gd")
 const Island = preload("res://scripts/island.gd")
+const Rivers = preload("res://scripts/rivers.gd")
 const T = Island.T
 
 enum Surface { NATURAL, DIRT, FARMLAND, CLEARED, SCARRED }
@@ -31,7 +32,20 @@ class Improvement:
 
 class RiverData:
 	var edges := {}  # Vector3i edge key -> path index
-	var paths := []  # Array of corner-key arrays, source -> sea
+	var paths := []  # Array of corner-key arrays, source -> sea (or -> the river it joins)
+	var levels := []  # per path, water level at each corner (priority-flood height); never rises downstream
+
+	## Is there a river on the edge between adjacent hexes a and b?
+	func between(a: Vector2i, b: Vector2i) -> bool:
+		var e: Variant = Hex.edge_between(a, b)
+		return e != null and edges.has(e)
+
+	## Does a river run along any edge of hex c?
+	func touches(c: Vector2i) -> bool:
+		for d in 6:
+			if edges.has(Hex.edge(c, d)):
+				return true
+		return false
 
 
 var seed: int
@@ -51,6 +65,7 @@ static func generate(seed: int, radius: int) -> MapData:
 	for c in m.terrain:
 		m.surface[c] = Surface.NATURAL
 	m._compute_heights()
+	Rivers.fill(m)
 	return m
 
 

@@ -17,9 +17,10 @@ mechanics wholesale from any existing game.
 - After adding/renaming files: `godot --headless --import`
 
 ## Layout
-- `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0
+- `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0; corner keys `Vector3i(q, r, 0=N|1=S)`, edge keys `Vector3i(q, r, d<3)`
 - `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
 - `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth. Pure data.
+- `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.
 - `scripts/terrain_mesh.gd`: continuous heightfield mesh; `height_at`, `look_owner`, `ray`
 - `shaders/ground.gdshader`: painted terrain layers (blended per hex), grid, hover/select tint

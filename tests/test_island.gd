@@ -39,7 +39,7 @@ func _init() -> void:
 	for seed in 30:
 		var a := MapData.generate(seed, 9)
 		var b := MapData.generate(seed, 9)
-		check(a.terrain == b.terrain and a.surface == b.surface and a._height == b._height,
+		check(a.terrain == b.terrain and a.surface == b.surface and a._height == b._height and a.rivers.edges == b.rivers.edges,
 			"MapData deterministic (seed %d)" % seed)
 		check(a.terrain == Island.generate(seed, 9), "MapData terrain = Island (seed %d)" % seed)
 		check(a.surface.size() == a.terrain.size() and a.improvements.is_empty(), "MapData defaults (seed %d)" % seed)
@@ -58,6 +58,69 @@ func _init() -> void:
 				if m.terrain.get(n, Island.T.OCEAN) != Island.T.OCEAN:
 					check(is_equal_approx(m.base_height(c), -0.3), "shelf next to land %s" % c)
 					break
+
+	# corners and edges
+	for c in Hex.spiral(Vector2i.ZERO, 3):
+		for n in 2:
+			var k := Vector3i(c.x, c.y, n)
+			for h in Hex.corner_hexes(k):
+				check(is_equal_approx(Hex.corner_pos(k).distance_to(Hex.to_world(h)), Hex.SIZE), "corner %s touches hex %s" % [k, h])
+			for nb in Hex.corner_neighbors(k):
+				check(is_equal_approx(Hex.corner_pos(k).distance_to(Hex.corner_pos(nb)), Hex.SIZE), "corner neighbor %s %s" % [k, nb])
+				check(k in Hex.corner_neighbors(nb), "corner neighbors symmetric %s %s" % [k, nb])
+				var e := Hex.corner_edge(k, nb)
+				check(e == Hex.corner_edge(nb, k), "corner_edge symmetric")
+				var mid_hexes := (Hex.to_world(Vector2i(e.x, e.y)) + Hex.to_world(Vector2i(e.x, e.y) + Hex.DIRS[e.z])) / 2.0
+				check(mid_hexes.is_equal_approx((Hex.corner_pos(k) + Hex.corner_pos(nb)) / 2.0), "edge %s lies between corners %s %s" % [e, k, nb])
+		for d in 6:
+			check(Hex.edge(c, d) == Hex.edge(c + Hex.DIRS[d], (d + 3) % 6), "edge key symmetric %s %d" % [c, d])
+			check(Hex.edge(c, d).z in [0, 1, 2], "edge key canonical")
+	check(Hex.edge_between(Vector2i(0, 0), Vector2i(2, 0)) == null, "edge_between non-adjacent")
+
+	# between / touches against a hand-built river
+	var rd := MapData.RiverData.new()
+	rd.edges[Hex.edge(Vector2i(0, 0), 0)] = 0
+	check(rd.between(Vector2i(0, 0), Vector2i(1, 0)) and rd.between(Vector2i(1, 0), Vector2i(0, 0)), "between both ways")
+	check(not rd.between(Vector2i(0, 0), Vector2i(0, 1)) and not rd.between(Vector2i(0, 0), Vector2i(2, 0)), "between other edges")
+	check(rd.touches(Vector2i(0, 0)) and rd.touches(Vector2i(1, 0)) and not rd.touches(Vector2i(0, 1)), "touches")
+
+	# river invariants over seeds 0-29
+	var with_rivers := 0
+	var n_paths := 0
+	for seed in 30:
+		var a := MapData.generate(seed, 9)
+		var b := MapData.generate(seed, 9)
+		var r = a.rivers
+		check(r.edges == b.rivers.edges and r.paths == b.rivers.paths, "rivers deterministic (seed %d)" % seed)
+		with_rivers += 1 if r.paths.size() > 0 else 0
+		n_paths += r.paths.size()
+		var path_edges := 0
+		var seen := {}
+		for i in r.paths.size():
+			var p: Array = r.paths[i]
+			var lv: Array = r.levels[i]
+			path_edges += p.size() - 1
+			check(p.size() - 1 >= 4, "path has >= 4 edges (seed %d)" % seed)
+			for j in p.size() - 1:
+				check(lv[j + 1] <= lv[j], "water level never rises (seed %d path %d)" % [seed, i])
+			var end: Vector3i = p[-1]
+			var coastal := Hex.corner_hexes(end).any(func(h): return a.terrain.get(h, Island.T.OCEAN) == Island.T.OCEAN)
+			check(coastal or seen.has(end), "path %d ends at the coast or joins an earlier river (seed %d)" % [i, seed])
+			for k in p:
+				seen[k] = true
+		check(r.edges.size() == path_edges, "paths share no edge (seed %d)" % seed)
+		for e in r.edges:
+			var h1 := Vector2i(e.x, e.y)
+			for h in [h1, h1 + Hex.DIRS[e.z]]:
+				check(a.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN, "river edge %s has land both sides (seed %d)" % [e, seed])
+		for c in a.terrain:
+			var any := false
+			for d in 6:
+				check(r.between(c, c + Hex.DIRS[d]) == r.edges.has(Hex.edge(c, d)), "between matches edges")
+				any = any or r.edges.has(Hex.edge(c, d))
+			check(r.touches(c) == any, "touches matches edges")
+	print("rivers: %d of 30 seeds have rivers, %.1f paths per seed" % [with_rivers, n_paths / 30.0])
+	check(with_rivers >= 27, "at least 1 river on >= 27 of 30 seeds")
 
 	print("tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
