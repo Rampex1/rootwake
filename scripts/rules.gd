@@ -316,10 +316,10 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	if s.phase == GameState.Phase.OVER:
 		return "the game is over"
 	var c: Variant = a.get("target")
-	if a.type == "growth":
+	if a.get("type") == "growth":
 		if s.phase != GameState.Phase.GROWTH:
 			return "growth is already chosen this turn"
-		match a.option:
+		match a.get("option"):
 			"gather":
 				return ""
 			"awaken":
@@ -333,11 +333,11 @@ static func legal(s: GameState, a: Dictionary) -> String:
 					return "roots spread only next to a root"
 				return ""
 		return "unknown growth option"
-	if a.type != "power":
+	if a.get("type") != "power":
 		return "unknown action"
 	if s.phase != GameState.Phase.POWERS:
 		return "choose growth first"
-	var id: String = a.id
+	var id := str(a.get("id", ""))
 	if not id in s.powers:
 		return "%s is not awakened" % id
 	if id in s.used:

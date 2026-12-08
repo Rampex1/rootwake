@@ -1055,9 +1055,10 @@ func _g2_recovery() -> void:
 # 12. landing
 func _g2_landing() -> void:
 	var h := Vector2i(0, 0)
-	var s := _tiny({h: MEADOW, Vector2i(5, 0): MEADOW})
+	var s := _tiny(_with_spare({h: MEADOW, Vector2i(5, 0): MEADOW}))
 	Rules.new_town(s, Vector2i(5, 0))
 	s.next_wave = 0
+	s.roots[SPARE[0]] = true
 	s.landings.append({"hex": h})
 	check(Rules.legal_landing(s, h), "fixture: landing hex is legal")
 	Rules.resolve_settlers(s)
@@ -1068,7 +1069,7 @@ func _g2_landing() -> void:
 	check(_has_imp(s, h, MapData.Kind.VILLAGE) and s.map.surface[h] == MapData.Surface.DIRT, "landing: COMPLETE village on DIRT")
 	check(s.map.improvements.has(h) and s.map.improvements[h].turn == Rules.layout_turn(s, h), "landing: village turn = layout_turn")
 	check(s.next_wave == 1, "landing: next_wave advanced")
-	check(s.landings.is_empty(), "landing: landings cleared (no wave due on turn 2)")
+	check(s.turn == 2 and s.landings.is_empty(), "landing: landings cleared (no wave due on turn 2)")
 
 
 func _moved_map(with_town: bool) -> GameState:
@@ -1206,7 +1207,7 @@ func _g2_real_maps() -> void:
 			scarred_seeds += 1
 		# Since G3 the game can end early (no roots): only a game that saw wave 3 land must have 3 towns.
 		if s.next_wave >= 3:
-			check(s.towns.size() >= 3, "real map: >= 3 towns after 12 turns (seed %d, got %d)" % [sd, s.towns.size()])
+			check(s.towns.size() >= 3, "real map: >= 3 towns once wave 3 landed (seed %d, got %d)" % [sd, s.towns.size()])
 		else:
 			print("  seed %d: game over on turn %d before wave 3 (%s)" % [sd, s.turn, s.reason])
 		# A town can end owning nothing even with candidates left: overwork and spread (steps 2-3)
@@ -1230,7 +1231,7 @@ func _g2_real_maps() -> void:
 		if not bare.is_empty():
 			print("  seed %d: live towns owning nothing at the end (* = candidates left): %s" % [sd, ", ".join(bare)])
 		check(_roots_ok(s), "real map: every root on NATURAL unimproved soil (seed %d)" % sd)
-		print("seed %2d: towns %d, owned farms/camps %d, improvements %d, scars %d, roots %d" % [sd, s.towns.size(), s.owner.size(), s.map.improvements.size(), scars, s.roots.size()])
+		print("seed %2d: turn %d%s, towns %d, owned farms/camps %d, improvements %d, scars %d, roots %d" % [sd, s.turn, " (over)" if s.phase == GameState.Phase.OVER else "", s.towns.size(), s.owner.size(), s.map.improvements.size(), scars, s.roots.size()])
 	check(scarred_seeds >= 27, "real maps: scars on >= 27 of 30 seeds (got %d)" % scarred_seeds)
 	check(tried_owned * 10 >= tried_total * 9, "real maps: >= 90%% of towns with intents owned a hex at some point (%d of %d)" % [tried_owned, tried_total])
 	print("timing: resolve_settlers %.3f ms (avg of %d)" % [usec / 1000.0 / maxi(runs, 1), runs])
@@ -1835,6 +1836,8 @@ func _g3_undo() -> void:
 	var gw: Game = _g3_game(w)
 	check(gw.act(_gather()) and gw.act(_pw("tremor", HOME)), "winning acts")
 	check(gw.state.result == GameState.Result.WIN, "fixture: the tremor won")
+	check(not is_same(gw.preview(), gw.state) and gw.preview().digest() == gw.state.digest(), "preview of a finished game: an unchanged copy")
+	check(not gw.end_turn() and gw.refusal != "", "end_turn when over: refused with a reason")
 	check(gw.undo(), "undo after a winning play: true")
 	check(gw.state.phase == GameState.Phase.POWERS and gw.state.result == GameState.Result.NONE and gw.state.reason == "", "undo a win: POWERS, no result")
 	check(gw.state.towns[0].alive and gw.state.towns[0].resolve == 2, "undo a win: the town is back")
@@ -1870,13 +1873,17 @@ func _g3_play(sd: int) -> Dictionary:
 	var keys: Array = g.state.map.terrain.keys()
 	keys.sort()
 	var turns := 0
+	var turn_start: int = g.state.digest()
 	while g.state.phase != GameState.Phase.OVER and turns < 15:
 		turns += 1
 		var growth := _gather()
-		for c in keys:
-			if Rules.legal(g.state, _spread(c)) == "":
-				growth = _spread(c)
-				break
+		if not g.state.draft.is_empty():
+			growth = _awaken()
+		else:
+			for c in keys:
+				if Rules.legal(g.state, _spread(c)) == "":
+					growth = _spread(c)
+					break
 		check(g.act(growth), "play seed %d turn %d: growth %s" % [sd, g.state.turn, growth])
 		var ids: Array = g.state.powers.duplicate()
 		ids.sort()
@@ -1888,6 +1895,15 @@ func _g3_play(sd: int) -> Dictionary:
 				if Rules.legal(g.state, a) == "":
 					check(g.act(a), "play seed %d: act %s" % [sd, a])
 					break
+		# undo every play back to the turn start, then replay them: same state again
+		var played: int = g.state.digest()
+		var plays: Array = g.log.duplicate(true)
+		while g.undo():
+			pass
+		check(g.state.digest() == turn_start, "play seed %d turn %d: undo all returns to the turn start" % [sd, g.state.turn])
+		for a in plays:
+			g.act(a)
+		check(g.state.digest() == played, "play seed %d turn %d: replay after undo" % [sd, g.state.turn])
 		if g.state.phase == GameState.Phase.OVER:
 			break
 		var before: int = g.state.digest()
@@ -1895,6 +1911,11 @@ func _g3_play(sd: int) -> Dictionary:
 		check(g.state.digest() == before, "play seed %d turn %d: preview leaves the state alone" % [sd, g.state.turn])
 		check(g.end_turn(), "play seed %d turn %d: end_turn" % [sd, g.state.turn])
 		check(g.state.digest() == p, "play seed %d turn %d: preview == outcome" % [sd, g.state.turn - 1])
+		turn_start = g.state.digest()
+		if g.state.phase != GameState.Phase.OVER:
+			var fresh := g.state.clone()
+			Rules.resolve_settlers(fresh)
+			check(g.preview().digest() == fresh.digest(), "play seed %d turn %d: end_turn drops the old preview" % [sd, g.state.turn])
 		check(_roots_ok(g.state), "play seed %d: root invariant" % sd)
 	return {"turns": turns, "result": g.state.result, "reason": g.state.reason, "digest": g.state.digest(),
 		"over": g.state.phase == GameState.Phase.OVER}

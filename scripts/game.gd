@@ -25,7 +25,7 @@ func act(action: Dictionary) -> bool:
 	if refusal != "":
 		return false
 	Rules.apply(state, action)
-	log.append(action)
+	log.append(action.duplicate(true))  # the caller may reuse its dictionary
 	_preview = null
 	return true
 
@@ -44,6 +44,7 @@ func undo() -> bool:
 
 func end_turn() -> bool:
 	if state.phase != GameState.Phase.POWERS:
+		refusal = "the game is over" if state.phase == GameState.Phase.OVER else "choose growth first"
 		return false
 	Rules.resolve_settlers(state)
 	snapshot = state.clone()
