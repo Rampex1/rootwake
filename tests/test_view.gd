@@ -96,6 +96,33 @@ func _init() -> void:
 		var layer := int(round(board.surface_image.get_pixel(c.x + 12, c.y + 12).r * 255.0))
 		check(layer == BoardView.TERRAIN_LAYER[map.terrain[c]], "layer texel %s" % c)
 
+	# refresh: one hex's layer changes, nothing else, and the mesh is not rebuilt
+	var c := Vector2i(0, 0)
+	for h in map.terrain:
+		if map.terrain[h] == T.MEADOW:
+			c = h
+			break
+	var before: PackedByteArray = board.surface_image.get_data()
+	var mesh_before = tm.mesh
+	map.surface[c] = MapData.Surface.FARMLAND
+	board.refresh(c)
+	var after: PackedByteArray = board.surface_image.get_data()
+	var changed := 0
+	for i in before.size():
+		if before[i] != after[i]:
+			changed += 1
+	check(changed == 1, "refresh changed %d texels, expected 1" % changed)
+	check(int(round(board.surface_image.get_pixel(c.x + 12, c.y + 12).r * 255.0)) == BoardView.SURFACE_LAYER[MapData.Surface.FARMLAND],
+		"refreshed texel is the farmland layer")
+	check(tm.mesh == mesh_before, "refresh did not rebuild the mesh")
+	map.surface[c] = MapData.Surface.NATURAL
+	board.refresh(c)
+	check(board.surface_image.get_data() == before, "refresh back to NATURAL restores the texel")
+
+	# painted layers: one texture array layer per layer index
+	var arr: Texture2DArray = preload("res://scripts/assets.gd").ground_array()
+	check(arr.get_layers() == BoardView.LAYER_COLOR.size(), "ground array has %d layers" % arr.get_layers())
+
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)

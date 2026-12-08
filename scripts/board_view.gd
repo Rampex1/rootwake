@@ -6,6 +6,7 @@ const Hex = preload("res://scripts/hex.gd")
 const Island = preload("res://scripts/island.gd")
 const MapData = preload("res://scripts/map_data.gd")
 const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
+const Assets = preload("res://scripts/assets.gd")
 const T = Island.T
 
 const NONE := Vector2i(9999, 9999)  # "no hex" for the hover/select shader globals
@@ -17,7 +18,7 @@ const SURFACE_LAYER := {
 	MapData.Surface.DIRT: 8, MapData.Surface.FARMLAND: 9,
 	MapData.Surface.CLEARED: 10, MapData.Surface.SCARRED: 11,
 }
-## Placeholder solid colors per layer (sRGB); painted textures replace them in M3.
+## Per-layer tint colors (sRGB); the shader tints each painted layer 25% toward its color.
 const LAYER_COLOR := [
 	Color("b9a77a"), Color("e6cf8c"), Color("86b443"), Color("5a8f3c"), Color("6f8c52"), Color("a7a352"),
 	Color("8b8070"), Color("f4f3ee"), Color("9a7650"), Color("b59a4e"), Color("94a05a"), Color("5e5a4c"),
@@ -38,6 +39,7 @@ func _init() -> void:
 		var l: Color = c.srgb_to_linear()
 		colors.append(Vector3(l.r, l.g, l.b))
 	_mat.set_shader_parameter("layer_color", colors)
+	_mat.set_shader_parameter("ground_tex", Assets.ground_array())
 	_ground = MeshInstance3D.new()
 	_ground.material_override = _mat
 	add_child(_ground)
@@ -76,6 +78,13 @@ func set_hover(c: Variant) -> void:
 
 func set_selected(c: Variant) -> void:
 	RenderingServer.global_shader_parameter_set("selected_hex", NONE if c == null else c)
+
+
+## Re-read hex c from the map after game code changed it. Never rebuilds the mesh.
+func refresh(c: Vector2i) -> void:
+	if absi(c.x) <= LAYER_RADIUS and absi(c.y) <= LAYER_RADIUS:
+		_write_layer(c)
+		_layers_tex.update(surface_image)
 
 
 func set_grid(on: bool) -> void:

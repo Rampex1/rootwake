@@ -20,9 +20,10 @@ mechanics wholesale from any existing game.
 - `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0
 - `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
 - `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth. Pure data.
-- `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking. No rules.
+- `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.
 - `scripts/terrain_mesh.gd`: continuous heightfield mesh; `height_at`, `look_owner`, `ray`
-- `shaders/ground.gdshader`: terrain layers (blended per hex), grid, hover/select tint
+- `shaders/ground.gdshader`: painted terrain layers (blended per hex), grid, hover/select tint
+- `scripts/assets.gd`: asset catalog; ground layers → `Texture2DArray`. Sources and licenses: `assets/LICENSES.md`
 - `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field
 - `scripts/main.gd`: wires it together; `main.tscn` holds lighting and environment (tweak in the editor)
 - `shaders/water.gdshader`: depth-based shallow color and shore foam
