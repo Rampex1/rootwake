@@ -1,0 +1,99 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/board_view.gd" id="2_board"]
+[ext_resource type="Script" path="res://scripts/camera_rig.gd" id="3_cam"]
+[ext_resource type="Shader" path="res://shaders/water.gdshader" id="4_water"]
+
+[sub_resource type="ProceduralSkyMaterial" id="SkyMat"]
+sky_top_color = Color(0.36, 0.58, 0.8, 1)
+sky_horizon_color = Color(0.8, 0.85, 0.86, 1)
+ground_bottom_color = Color(0.18, 0.3, 0.36, 1)
+ground_horizon_color = Color(0.8, 0.85, 0.86, 1)
+
+[sub_resource type="Sky" id="Sky"]
+sky_material = SubResource("SkyMat")
+
+[sub_resource type="Environment" id="Env"]
+background_mode = 2
+sky = SubResource("Sky")
+ambient_light_source = 3
+ambient_light_energy = 0.35
+tonemap_mode = 3
+tonemap_exposure = 0.85
+ssao_enabled = true
+glow_enabled = true
+fog_enabled = true
+fog_light_color = Color(0.78, 0.85, 0.9, 1)
+fog_density = 0.004
+adjustment_enabled = true
+adjustment_saturation = 1.15
+
+[sub_resource type="CameraAttributesPractical" id="CamAttr"]
+dof_blur_far_enabled = true
+dof_blur_near_enabled = true
+dof_blur_amount = 0.05
+
+[sub_resource type="ShaderMaterial" id="WaterMat"]
+render_priority = 0
+shader = ExtResource("4_water")
+
+[sub_resource type="PlaneMesh" id="WaterMesh"]
+material = SubResource("WaterMat")
+size = Vector2(160, 160)
+subdivide_width = 80
+subdivide_depth = 80
+
+[sub_resource type="StandardMaterial3D" id="FloorMat"]
+albedo_color = Color(0.3, 0.32, 0.26, 1)
+
+[sub_resource type="PlaneMesh" id="FloorMesh"]
+material = SubResource("FloorMat")
+size = Vector2(400, 400)
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-38, -65, 0)
+light_color = Color(1, 0.95, 0.85, 1)
+light_energy = 1.1
+shadow_enabled = true
+directional_shadow_max_distance = 60.0
+
+[node name="Board" type="Node3D" parent="."]
+script = ExtResource("2_board")
+
+[node name="Water" type="MeshInstance3D" parent="."]
+mesh = SubResource("WaterMesh")
+
+[node name="SeaFloor" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -2.6, 0)
+mesh = SubResource("FloorMesh")
+
+[node name="CameraRig" type="Node3D" parent="."]
+script = ExtResource("3_cam")
+
+[node name="Camera3D" type="Camera3D" parent="CameraRig"]
+attributes = SubResource("CamAttr")
+fov = 40.0
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Info" type="Label" parent="UI"]
+offset_left = 20.0
+offset_top = 16.0
+theme_override_font_sizes/font_size = 18
+text = "Island"
+
+[node name="Help" type="Label" parent="UI"]
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 20.0
+offset_top = -40.0
+theme_override_font_sizes/font_size = 14
+text = "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    R: new island"

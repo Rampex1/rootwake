@@ -1,0 +1,40 @@
+# Rootwake
+
+Original single-player strategy board game (Godot 4.7, GDScript). You are an ancient
+island spirit; settlers arrive in waves and reshape the land. You act only through
+powers, never by moving units. Look: stylized low-poly hex diorama (warm light,
+soft shadows, tilt-shift blur).
+
+**Originality rule:** inspired by the "spirits vs. colonizers" co-op genre, but every
+spirit, power, enemy, term and rule here is our own. Don't copy names, cards or
+mechanics wholesale from any existing game.
+
+## Commands
+- Run: `godot --path .` (or open `project.godot` in the Godot editor)
+- Tests: `godot --headless --path . --script res://tests/test_island.gd` (exit 1 on failure)
+- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png`
+- After adding/renaming files: `godot --headless --import`
+
+## Layout
+- `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0
+- `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
+- `scripts/board_view.gd`: renders tiles and props, picking, highlights. No rules.
+- `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field
+- `scripts/main.gd`: wires it together; `main.tscn` holds lighting and environment (tweak in the editor)
+- `shaders/water.gdshader`: depth-based shallow color and shore foam
+
+Rule: game logic stays out of view scripts, so it can be tested headless.
+Use `preload` consts, not `class_name` (keeps headless `--script` runs working).
+
+## Design (draft)
+- **Turn:** growth choice (energy / new powers / spread presence) → play powers → settlers act.
+- **Telegraphed threats:** each settlement's next action is visible a turn ahead.
+- **Settler morale:** break a town's resolve and it leaves. Win = island unlivable for them.
+- **Living land:** hexes go forest → cleared → farmed → scarred; scars spread if ignored.
+
+## Roadmap
+1. [x] Island: generated hex map, camera, hover/select, water, lighting
+2. [ ] Rules engine: pure game state + turn loop, headless tests
+3. [ ] First playable: 1 spirit, ~12 powers, 1 settler faction, win/lose
+4. [ ] Polish: animation, particles, sound, UI
+5. [ ] Expansion: more spirits, enemies, difficulty, map variants
