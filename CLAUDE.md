@@ -13,7 +13,7 @@ mechanics wholesale from any existing game.
 
 ## Commands
 - Run: `godot --path .` (or open `project.godot` in the Godot editor)
-- Tests: `godot --headless --path . --script res://tests/test_island.gd` and `.../tests/test_view.gd` (exit 1 on failure; a script compile error hangs instead, so watch for SCRIPT ERROR)
+- Tests: `godot --headless --path . --script res://tests/test_island.gd`, `.../tests/test_view.gd` and `.../tests/test_rules.gd` (exit 1 on failure; a script compile error hangs or exits 0 instead, so watch for SCRIPT ERROR and the final "N failure(s)" line)
 - Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`
 - Perf check (fullscreens itself; click the game window when it opens; exits 1 over budget, 2 if the window wasn't drawn): `godot --path . --disable-vsync -- --perf=33` (30 fps target)
 - After adding/renaming files: `godot --headless --import`
@@ -21,7 +21,9 @@ mechanics wholesale from any existing game.
 ## Layout
 - `scripts/hex.gd`: axial hex math, `Vector2i(q, r)`, pointy-top, SIZE 1.0; corner keys `Vector3i(q, r, 0=N|1=S)`, edge keys `Vector3i(q, r, d<3)`
 - `scripts/island.gd`: procedural terrain → `{Vector2i: T}`. Pure data.
-- `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth. Pure data.
+- `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth; `generate(seed, r, demo := true)`, `clone`, `copy_from`. Pure data.
+- `scripts/game_state.gd`: a game (roots, energy, towns, landings, map); `clone`, `copy_from` (keeps the map object), `digest`. Pure data.
+- `scripts/rules.gd`: the rules as static functions over a GameState; rolls derived from (seed, turn, purpose, id). Design: `research/design/rules-engine.md` (local).
 - `scripts/settlements.gd`: demo village, farms, lumber camp, construction site, ruin (`MapData.set_improvement` checks the terrain and sets the ground). Pure data.
 - `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.

@@ -58,7 +58,8 @@ var improvements := {}  # Vector2i -> Improvement
 var _height := {}       # Vector2i -> float, for every hex within HEIGHT_RADIUS
 
 
-static func generate(seed: int, radius: int) -> MapData:
+## demo = false: a bare island (no settlements), for a new game.
+static func generate(seed: int, radius: int, demo := true) -> MapData:
 	var m := MapData.new()
 	m.seed = seed
 	m.radius = radius
@@ -67,12 +68,35 @@ static func generate(seed: int, radius: int) -> MapData:
 		m.surface[c] = Surface.NATURAL
 	m._compute_heights()
 	Rivers.fill(m)
-	Settlements.fill(m)
+	if demo:
+		Settlements.fill(m)
 	return m
 
 
-## Where each improvement may stand, and the ground it leaves.
-const ALLOWED := {Kind.VILLAGE: [T.MEADOW, T.BEACH], Kind.FARM: [T.MEADOW, T.HILLS], Kind.LUMBER_CAMP: [T.FOREST]}
+## A copy whose surface and improvements change independently; terrain, rivers and heights
+## (fixed after generation) are shared.
+func clone() -> MapData:
+	var m := MapData.new()
+	m.copy_from(self)
+	return m
+
+
+## Makes this map equal to src in place (views keep this object, so undo restores into it).
+func copy_from(src: MapData) -> void:
+	seed = src.seed
+	radius = src.radius
+	terrain = src.terrain
+	rivers = src.rivers
+	_height = src._height
+	surface = src.surface.duplicate()
+	improvements = {}
+	for c in src.improvements:
+		var i: Improvement = src.improvements[c]
+		improvements[c] = Improvement.new(i.kind, i.state, i.turn)
+
+
+## Where each improvement may stand, and the ground it leaves. A farm on forest is a farmed lumber camp.
+const ALLOWED := {Kind.VILLAGE: [T.MEADOW, T.BEACH], Kind.FARM: [T.MEADOW, T.HILLS, T.FOREST], Kind.LUMBER_CAMP: [T.FOREST]}
 const GROUND := {Kind.VILLAGE: Surface.DIRT, Kind.FARM: Surface.FARMLAND, Kind.LUMBER_CAMP: Surface.CLEARED}
 
 
@@ -81,6 +105,12 @@ func set_improvement(c: Vector2i, imp: Improvement) -> void:
 	assert(terrain.get(c, T.OCEAN) in ALLOWED[imp.kind], "improvement %d not allowed on %s" % [imp.kind, c])
 	improvements[c] = imp
 	surface[c] = GROUND[imp.kind]
+
+
+## Removes hex c's improvement (if any) and sets its ground.
+func clear_improvement(c: Vector2i, s: Surface) -> void:
+	improvements.erase(c)
+	surface[c] = s
 
 
 ## Height of a hex before relief and noise. Same source for mesh and rivers.
