@@ -538,5 +538,689 @@ func _init() -> void:
 	me.copy_from(me)
 	check(me.digest() == me_d, "copy_from(self) changes nothing")
 
+	_test_g2()
+
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
+
+
+# --- G2: the settlers phase (intents, towns act, overwork, spread, recovery, landings, next turn) ---
+
+const MEADOW := Island.T.MEADOW
+const FOREST := Island.T.FOREST
+const HILLS := Island.T.HILLS
+const BEACH := Island.T.BEACH
+const HOME := Vector2i(0, 0)
+
+
+func _test_g2() -> void:
+	_g2_consts()
+	_g2_new_town()
+	_g2_intent_kind()
+	_g2_candidates()
+	_g2_town_land()
+	_g2_rooted_only()
+	_g2_exact_pick()
+	_g2_clear()
+	_g2_farm()
+	_g2_fizzle()
+	_g2_overwork()
+	_g2_scar()
+	_g2_spread()
+	_g2_recovery()
+	_g2_landing()
+	_g2_landing_moved()
+	_g2_next_turn()
+	_g2_determinism()
+	_g2_real_maps()
+
+
+## A hand-built map: rows {Vector2i: Island.T} inside an OCEAN ring, all NATURAL, no rivers;
+## in a state on turn 1 with no roots, towns or landings, and every wave already past.
+func _tiny(rows: Dictionary, map_seed := 1) -> GameState:
+	var m := MapData.new()
+	m.seed = map_seed
+	m.terrain = rows.duplicate()
+	for c in rows:
+		for n in Hex.neighbors(c):
+			if not rows.has(n):
+				m.terrain[n] = Island.T.OCEAN
+	m.radius = 0
+	for c in m.terrain:
+		m.radius = maxi(m.radius, Hex.distance(c, Vector2i.ZERO))
+		m.surface[c] = MapData.Surface.NATURAL
+	m.rivers = MapData.RiverData.new()
+	var s := GameState.new()
+	s.seed = map_seed
+	s.map = m
+	s.turn = 1
+	s.next_wave = Rules.WAVES.size()
+	return s
+
+
+func _put(s: GameState, c: Vector2i, kind: int, state: int = MapData.State.COMPLETE) -> void:
+	s.map.set_improvement(c, MapData.Improvement.new(kind, state))
+
+
+## A live farm of town id (built this turn: worked 0).
+func _farm(s: GameState, c: Vector2i, id: int) -> void:
+	_put(s, c, MapData.Kind.FARM)
+	s.owner[c] = id
+	s.worked[c] = 0
+
+
+func _camp(s: GameState, c: Vector2i, id: int) -> void:
+	_put(s, c, MapData.Kind.LUMBER_CAMP)
+	s.owner[c] = id
+
+
+func _set_intent(s: GameState, id: int, kind: String, target: Variant) -> void:
+	s.towns[id]["intent"] = {"kind": kind, "target": target}
+
+
+func _has_imp(s: GameState, c: Vector2i, kind: int) -> bool:
+	return s.map.improvements.has(c) and s.map.improvements[c].kind == kind \
+		and s.map.improvements[c].state == MapData.State.COMPLETE
+
+
+func _mentions(s: GameState, c: Vector2i) -> bool:
+	return s.events.any(func(e): return str(c) in e)
+
+
+## Every root on NATURAL, unimproved soil.
+func _roots_ok(s: GameState) -> bool:
+	for c in s.roots:
+		if not _soil(s.map, c) or s.map.surface.get(c, -1) != MapData.Surface.NATURAL or s.map.improvements.has(c):
+			return false
+	return true
+
+
+func _ring(center: Vector2i, rows: Dictionary, t: int) -> void:
+	rows[center] = MEADOW
+	for n in Hex.neighbors(center):
+		rows[n] = t
+
+
+func _g2_consts() -> void:
+	check(Rules.FARM == "farm" and Rules.CLEAR == "clear" and Rules.IDLE == "idle", "intent kinds farm/clear/idle")
+	check(Rules.OVERWORK_TURNS == 3, "OVERWORK_TURNS")
+	check(Rules.FARMS_WANTED == 2, "FARMS_WANTED")
+	var s := _tiny({HOME: MEADOW})
+	var turns := {}
+	for sd in [0, 1, 7, 42]:
+		s.seed = sd
+		for c in Hex.spiral(HOME, 2):
+			var lt: int = Rules.layout_turn(s, c)
+			check(lt == posmod(hash([sd, c.x, c.y]), 6), "layout_turn = hash([seed, q, r]) %% 6 (seed %d, %s)" % [sd, c])
+			turns[lt] = true
+	check(turns.size() >= 3, "layout turns vary (got %d distinct)" % turns.size())
+
+
+func _g2_new_town() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(3, 0): BEACH}, 4)
+	var t: Dictionary = Rules.new_town(s, HOME)
+	var want := {"id": 0, "home": HOME, "resolve": 6, "hit": false, "alive": true, "intent": {"kind": "idle", "target": null}}
+	check(t == want, "new_town returns a fresh town (got %s)" % t)
+	check(s.towns.size() == 1 and s.towns[0] == want, "new_town appends it")
+	check(_has_imp(s, HOME, MapData.Kind.VILLAGE), "new_town places a COMPLETE village")
+	check(s.map.surface[HOME] == MapData.Surface.DIRT, "village ground is DIRT")
+	check(s.map.improvements.has(HOME) and s.map.improvements[HOME].turn == Rules.layout_turn(s, HOME), "village turn = layout_turn")
+	var t2: Dictionary = Rules.new_town(s, Vector2i(3, 0))
+	check(t2.id == 1 and s.towns.size() == 2 and s.towns[1].home == Vector2i(3, 0), "second town gets id 1")
+
+
+# 1. intent kind
+func _g2_intent_kind() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	var t: Dictionary = Rules.new_town(s, HOME)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.FARM, "target": Vector2i(1, 0)}, "0 farms + a meadow neighbor -> Farm it")
+
+	s = _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(0, 1): MEADOW})
+	t = Rules.new_town(s, HOME)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.FARM, "target": Vector2i(0, 1)}, "0 farms: Farm beats Clear")
+
+	var farms2 := {HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): MEADOW, Vector2i(0, 1): FOREST, Vector2i(0, -1): MEADOW}
+	s = _tiny(farms2)
+	t = Rules.new_town(s, HOME)
+	_farm(s, Vector2i(1, 0), 0)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.FARM, "target": Vector2i(0, -1)}, "1 live farm: still Farm")
+	_farm(s, Vector2i(-1, 0), 0)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.CLEAR, "target": Vector2i(0, 1)}, "2 live farms + a forest -> Clear it")
+
+	# a RUINED farm is not live: 1 live farm -> Farm
+	s = _tiny(farms2)
+	t = Rules.new_town(s, HOME)
+	_farm(s, Vector2i(1, 0), 0)
+	_put(s, Vector2i(-1, 0), MapData.Kind.FARM, MapData.State.RUINED)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.FARM, "target": Vector2i(0, -1)}, "a ruined farm doesn't count as live")
+
+	s = _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): MEADOW, Vector2i(0, 1): MEADOW})
+	t = Rules.new_town(s, HOME)
+	_farm(s, Vector2i(1, 0), 0)
+	_farm(s, Vector2i(-1, 0), 0)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.FARM, "target": Vector2i(0, 1)}, "2 live farms, no forest, a meadow -> Farm")
+
+	s = _tiny({HOME: MEADOW})
+	t = Rules.new_town(s, HOME)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.IDLE, "target": null}, "no candidates -> Idle, null target")
+	s = _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): MEADOW})
+	t = Rules.new_town(s, HOME)
+	_farm(s, Vector2i(1, 0), 0)
+	_farm(s, Vector2i(-1, 0), 0)
+	check(Rules.pick_intent(s, t) == {"kind": Rules.IDLE, "target": null}, "2 farms, no candidates -> Idle")
+
+
+# 2. candidates
+func _g2_candidates() -> void:
+	var s := _tiny({
+		HOME: MEADOW,
+		Vector2i(1, 0): FOREST,  # own camp: yes
+		Vector2i(1, -1): HILLS,  # natural hills: yes
+		Vector2i(0, -1): FOREST,  # ruined camp, no owner: no
+		Vector2i(-1, 0): FOREST,  # town 1's camp: no
+		Vector2i(-2, 0): MEADOW,  # town 1's home
+		Vector2i(-1, 1): MEADOW,  # ruined farm (improved): no
+		Vector2i(0, 1): MEADOW,  # SCARRED: no
+		Vector2i(1, 1): MEADOW,  # next to the own camp, 2 from home: yes
+		Vector2i(2, -1): MEADOW,  # pending landing: no
+		Vector2i(3, 0): MEADOW,  # not next to town 0's land: no
+	})
+	var t0: Dictionary = Rules.new_town(s, HOME)
+	var t1: Dictionary = Rules.new_town(s, Vector2i(-2, 0))
+	_camp(s, Vector2i(1, 0), 0)
+	_put(s, Vector2i(0, -1), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED)
+	_camp(s, Vector2i(-1, 0), 1)
+	_put(s, Vector2i(-1, 1), MapData.Kind.FARM, MapData.State.RUINED)
+	s.map.surface[Vector2i(0, 1)] = MapData.Surface.SCARRED
+	s.landings.append({"hex": Vector2i(2, -1)})
+	var got: Array = Rules.candidates(s, t0, Rules.FARM)
+	check(got == [Vector2i(1, -1), Vector2i(1, 0), Vector2i(1, 1)], "Farm candidates: own camp + natural meadow/hills next to land, sorted (got %s)" % [got])
+	got = Rules.candidates(s, t1, Rules.FARM)
+	check(got == [Vector2i(-1, 0)], "town 1's Farm candidates: its own camp only (got %s)" % [got])
+	got = Rules.candidates(s, t0, Rules.CLEAR)
+	check(got.is_empty(), "no natural forest next to land -> no Clear candidates (got %s)" % [got])
+
+	var c := _tiny({
+		HOME: MEADOW,
+		Vector2i(1, 0): FOREST,  # natural: yes
+		Vector2i(0, 1): FOREST,  # SCARRED: no
+		Vector2i(-1, 0): FOREST,  # own camp: no (Clear), yes (Farm)
+		Vector2i(-2, 0): FOREST,  # next to the own camp: yes
+		Vector2i(0, -1): MEADOW,  # meadow: Farm only
+		Vector2i(2, 0): FOREST,  # 2 from home, next to nothing owned: no
+	})
+	var tc: Dictionary = Rules.new_town(c, HOME)
+	_camp(c, Vector2i(-1, 0), 0)
+	c.map.surface[Vector2i(0, 1)] = MapData.Surface.SCARRED
+	got = Rules.candidates(c, tc, Rules.CLEAR)
+	check(got == [Vector2i(-2, 0), Vector2i(1, 0)], "Clear candidates: natural unimproved forest next to land (got %s)" % [got])
+	got = Rules.candidates(c, tc, Rules.FARM)
+	check(got == [Vector2i(-1, 0), Vector2i(0, -1)], "Farm candidates beside forests (got %s)" % [got])
+
+
+# 3. town land includes owned hexes
+func _g2_town_land() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(-1, 0): MEADOW, Vector2i(-3, 0): MEADOW})
+	var t0: Dictionary = Rules.new_town(s, HOME)
+	var t1: Dictionary = Rules.new_town(s, Vector2i(-3, 0))
+	_farm(s, Vector2i(1, 0), 0)
+	_farm(s, Vector2i(-1, 0), 1)
+	var land: Array = Rules.town_land(s, t0)
+	land.sort()
+	check(land == [HOME, Vector2i(1, 0)], "town_land = home + owned hexes (got %s)" % [land])
+	land = Rules.town_land(s, t1)
+	land.sort()
+	check(land == [Vector2i(-3, 0), Vector2i(-1, 0)], "town 1's land (got %s)" % [land])
+	check(Vector2i(2, 0) in Rules.candidates(s, t0, Rules.FARM), "a meadow next to an owned farm, 2 from home, is a candidate")
+	check(Rules.pick_intent(s, t0) == {"kind": Rules.FARM, "target": Vector2i(2, 0)}, "and it's picked")
+
+
+# 4. rooted-only filter
+func _g2_rooted_only() -> void:
+	var rows := {}
+	_ring(HOME, rows, MEADOW)
+	var s := _tiny(rows)
+	Rules.new_town(s, HOME)
+	s.roots[Vector2i(0, 1)] = true
+	var always := true
+	for sd in 10:
+		for tn in [1, 2, 5]:
+			s.seed = sd
+			s.turn = tn
+			if Rules.pick_intent(s, s.towns[0]) != {"kind": Rules.FARM, "target": Vector2i(0, 1)}:
+				always = false
+	check(always, "with one rooted candidate among 6, it is always picked (30 seed/turn pairs)")
+
+	# a root on a candidate of the other kind doesn't filter this kind
+	var rows2 := {}
+	_ring(HOME, rows2, MEADOW)
+	rows2[Vector2i(1, -1)] = FOREST
+	var f := _tiny(rows2)
+	Rules.new_town(f, HOME)
+	f.roots[Vector2i(1, -1)] = true
+	var seen := {}
+	for sd in 20:
+		f.seed = sd
+		var i: Dictionary = Rules.pick_intent(f, f.towns[0])
+		check(i.kind == Rules.FARM and i.target != Vector2i(1, -1), "rooted forest doesn't pull a Farm intent (seed %d)" % sd)
+		seen[i.target] = true
+	check(seen.size() >= 2, "Farm picks vary when no Farm candidate is rooted (got %d)" % seen.size())
+
+
+# 5. exact pick
+func _g2_exact_pick() -> void:
+	var rows := {}
+	_ring(HOME, rows, MEADOW)
+	_ring(Vector2i(10, 0), rows, MEADOW)
+	var s := _tiny(rows)
+	Rules.new_town(s, HOME)
+	Rules.new_town(s, Vector2i(10, 0))
+	var seen := {}
+	for sd in 20:
+		for tn in [1, 4]:
+			s.seed = sd
+			s.turn = tn
+			for t in s.towns:
+				var list: Array = Hex.neighbors(t.home)
+				list.sort()
+				var want: Vector2i = list[Rules.rng(sd, tn, "intent", t.id).randi_range(0, list.size() - 1)]
+				var got: Dictionary = Rules.pick_intent(s, t)
+				check(got == {"kind": Rules.FARM, "target": want}, "pick = sorted[rng(seed, turn, intent, id)] (seed %d, turn %d, town %d): want %s, got %s" % [sd, tn, t.id, want, got])
+				seen[want] = true
+	check(seen.size() >= 6, "picks spread over the candidates (got %d distinct)" % seen.size())
+
+
+# 6. clear
+func _g2_clear() -> void:
+	var c := Vector2i(1, 0)
+	var s := _tiny({HOME: MEADOW, c: FOREST}, 5)
+	Rules.new_town(s, HOME)
+	s.roots[c] = true
+	_set_intent(s, 0, Rules.CLEAR, c)
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, c, MapData.Kind.LUMBER_CAMP), "Clear: COMPLETE lumber camp")
+	check(s.map.surface[c] == MapData.Surface.CLEARED, "Clear: surface CLEARED")
+	check(s.owner.get(c, -1) == 0, "Clear: town owns the camp")
+	check(not s.worked.has(c), "Clear: a camp is not worked")
+	check(not s.roots.has(c), "Clear: the root on it is torn")
+	check(_mentions(s, c), "Clear: an event mentions %s (events %s)" % [c, s.events])
+	check(s.map.improvements.has(c) and s.map.improvements[c].turn == Rules.layout_turn(s, c), "Clear: camp turn = layout_turn")
+
+
+# 7. farm
+func _g2_farm() -> void:
+	var c := Vector2i(1, 0)
+	var s := _tiny({HOME: MEADOW, c: MEADOW}, 3)
+	Rules.new_town(s, HOME)
+	_set_intent(s, 0, Rules.FARM, c)
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, c, MapData.Kind.FARM), "Farm: COMPLETE farm on the meadow")
+	check(s.map.surface[c] == MapData.Surface.FARMLAND, "Farm: FARMLAND")
+	check(s.owner.get(c, -1) == 0, "Farm: town owns it")
+	check(s.worked.get(c, -1) == 1, "Farm: worked 1 after the resolve (built 0, overwork +1), got %s" % s.worked.get(c))
+	check(s.map.improvements.has(c) and s.map.improvements[c].turn == Rules.layout_turn(s, c), "Farm: turn = layout_turn")
+
+	var f := _tiny({HOME: MEADOW, c: FOREST}, 3)
+	Rules.new_town(f, HOME)
+	_camp(f, c, 0)
+	_set_intent(f, 0, Rules.FARM, c)
+	Rules.resolve_settlers(f)
+	check(_has_imp(f, c, MapData.Kind.FARM), "Farm on own camp: the camp becomes a COMPLETE farm")
+	check(f.map.terrain[c] == FOREST and f.map.surface[c] == MapData.Surface.FARMLAND, "Farm on own camp: FARMLAND on forest terrain")
+	check(f.owner.get(c, -1) == 0 and f.worked.get(c, -1) == 1, "Farm on own camp: owned, worked 1")
+
+
+# 8. fizzle
+func _g2_fizzle() -> void:
+	var c := Vector2i(1, 0)
+	var s := _tiny({HOME: MEADOW, c: MEADOW, Vector2i(2, 0): MEADOW})
+	Rules.new_town(s, HOME)
+	Rules.new_town(s, Vector2i(2, 0))
+	_set_intent(s, 0, Rules.FARM, c)
+	_set_intent(s, 1, Rules.FARM, c)
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, c, MapData.Kind.FARM) and s.owner.get(c, -1) == 0, "same target: the lower id gets it")
+	check(s.worked.get(c, -1) == 1, "same target: the higher id doesn't rebuild it (worked 1)")
+	check(not 1 in s.owner.values(), "same target: the higher id owns nothing")
+	check(s.events.size() >= 2, "same target: both outcomes logged (events %s)" % [s.events])
+
+	var sc := _tiny({HOME: MEADOW, c: MEADOW})
+	Rules.new_town(sc, HOME)
+	sc.map.surface[c] = MapData.Surface.SCARRED
+	_set_intent(sc, 0, Rules.FARM, c)
+	Rules.resolve_settlers(sc)
+	check(not sc.map.improvements.has(c) and sc.map.surface[c] == MapData.Surface.SCARRED, "scarred target: fizzles, hex unchanged")
+	check(not sc.owner.has(c) and not sc.worked.has(c), "scarred target: no owner/worked")
+	check(sc.events.size() >= 1, "scarred target: fizzle logged")
+
+	var cl := _tiny({HOME: MEADOW, c: FOREST})
+	Rules.new_town(cl, HOME)
+	_camp(cl, c, 0)
+	_set_intent(cl, 0, Rules.CLEAR, c)
+	Rules.resolve_settlers(cl)
+	check(_has_imp(cl, c, MapData.Kind.LUMBER_CAMP) and cl.map.surface[c] == MapData.Surface.CLEARED, "Clear on an already-cleared hex fizzles")
+
+
+# 9. overwork
+func _g2_overwork() -> void:
+	var c := Vector2i(1, 0)
+	var s := _tiny({HOME: MEADOW, c: MEADOW})
+	Rules.new_town(s, HOME)
+	_set_intent(s, 0, Rules.FARM, c)
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, c, MapData.Kind.FARM) and s.worked.get(c, -1) == 1, "overwork: built on turn 1, worked 1")
+	_set_intent(s, 0, Rules.IDLE, null)
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, c, MapData.Kind.FARM) and s.worked.get(c, -1) == 2 and s.owner.get(c, -1) == 0, "overwork: turn 2, worked 2, still a farm")
+	_set_intent(s, 0, Rules.IDLE, null)
+	Rules.resolve_settlers(s)
+	check(not s.map.improvements.has(c), "overwork: end of turn 3, the farm is gone")
+	check(s.map.surface[c] == MapData.Surface.SCARRED, "overwork: SCARRED")
+	check(not s.owner.has(c) and not s.worked.has(c), "overwork: owner/worked erased")
+	check(s.turn == 4, "overwork: 3 resolves -> turn 4")
+
+	# pre-worked farms: 2 -> scarred, 1 -> 2
+	var p := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): MEADOW})
+	Rules.new_town(p, HOME)
+	_farm(p, Vector2i(1, 0), 0)
+	_farm(p, Vector2i(-1, 0), 0)
+	p.worked[Vector2i(1, 0)] = 2
+	p.worked[Vector2i(-1, 0)] = 1
+	Rules.resolve_settlers(p)
+	check(p.map.surface[Vector2i(1, 0)] == MapData.Surface.SCARRED and not p.worked.has(Vector2i(1, 0)), "worked 2 -> scarred")
+	check(p.worked.get(Vector2i(-1, 0), -1) == 2 and _has_imp(p, Vector2i(-1, 0), MapData.Kind.FARM), "worked 1 -> 2")
+
+
+func _g2_scar() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(0, 1): MEADOW, Vector2i(-1, 0): FOREST, Vector2i(0, -1): MEADOW})
+	Rules.new_town(s, HOME)
+	s.roots[Vector2i(1, 0)] = true
+	Rules.scar(s, Vector2i(1, 0))
+	check(not s.roots.has(Vector2i(1, 0)) and s.map.surface[Vector2i(1, 0)] == MapData.Surface.SCARRED, "scar: root erased, SCARRED")
+	_camp(s, Vector2i(-1, 0), 0)
+	Rules.scar(s, Vector2i(-1, 0))
+	check(not s.map.improvements.has(Vector2i(-1, 0)) and not s.owner.has(Vector2i(-1, 0)), "scar: camp removed, owner erased")
+	check(s.map.surface[Vector2i(-1, 0)] == MapData.Surface.SCARRED, "scar: camp hex SCARRED")
+	_farm(s, Vector2i(0, 1), 0)
+	s.worked[Vector2i(0, 1)] = 2
+	Rules.scar(s, Vector2i(0, 1))
+	check(not s.map.improvements.has(Vector2i(0, 1)) and not s.owner.has(Vector2i(0, 1)) and not s.worked.has(Vector2i(0, 1)), "scar: farm removed, owner/worked erased")
+	_put(s, Vector2i(0, -1), MapData.Kind.FARM, MapData.State.RUINED)
+	Rules.scar(s, Vector2i(0, -1))
+	check(not s.map.improvements.has(Vector2i(0, -1)) and s.map.surface[Vector2i(0, -1)] == MapData.Surface.SCARRED, "scar: ruin removed")
+
+
+## A scar on HOME between farms on a = (0, 1) and b = (1, 0); rivers on the given edges.
+func _spread_pair(river_to: Array) -> GameState:
+	var s := _tiny({HOME: MEADOW, Vector2i(0, 1): MEADOW, Vector2i(1, 0): MEADOW})
+	s.map.surface[HOME] = MapData.Surface.SCARRED
+	_put(s, Vector2i(0, 1), MapData.Kind.FARM)
+	_put(s, Vector2i(1, 0), MapData.Kind.FARM)
+	for n in river_to:
+		s.map.rivers.edges[Hex.edge_between(HOME, n)] = 0
+	return s
+
+
+func _scarred(s: GameState, c: Vector2i) -> bool:
+	return s.map.surface.get(c, -1) == MapData.Surface.SCARRED and not s.map.improvements.has(c)
+
+
+# 10. spread
+func _g2_spread() -> void:
+	var a := Vector2i(0, 1)
+	var b := Vector2i(1, 0)
+	var s := _spread_pair([])
+	Rules.resolve_settlers(s)
+	check(_scarred(s, a) and _has_imp(s, b, MapData.Kind.FARM), "spread: only the lowest-(q, r) farmland neighbor scars")
+	s = _spread_pair([a])
+	check(s.map.rivers.between(HOME, a), "fixture: river between the scar and a")
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, a, MapData.Kind.FARM) and _scarred(s, b), "spread: a river blocks it -> the next lowest scars")
+	s = _spread_pair([a, b])
+	Rules.resolve_settlers(s)
+	check(_has_imp(s, a, MapData.Kind.FARM) and _has_imp(s, b, MapData.Kind.FARM), "spread: rivers on both edges -> no spread")
+
+	# NATURAL and DIRT never scar
+	var nd := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(0, 1): MEADOW, Vector2i(-1, 0): FOREST, Vector2i(0, -1): HILLS})
+	nd.map.surface[HOME] = MapData.Surface.SCARRED
+	_put(nd, Vector2i(0, 1), MapData.Kind.VILLAGE)
+	var before := nd.map.surface.duplicate()
+	Rules.resolve_settlers(nd)
+	Rules.resolve_settlers(nd)
+	check(nd.map.surface == before, "spread: NATURAL and DIRT neighbors never scar")
+
+	# no chaining within a step
+	var ch := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(3, 0): MEADOW})
+	ch.map.surface[HOME] = MapData.Surface.SCARRED
+	for q in [1, 2, 3]:
+		_put(ch, Vector2i(q, 0), MapData.Kind.FARM)
+	var counts := []
+	for i in 3:
+		Rules.resolve_settlers(ch)
+		counts.append(ch.map.surface.values().count(MapData.Surface.SCARRED))
+	check(counts == [2, 3, 4], "spread: a chain of farmland scars one hex per resolve (got %s)" % [counts])
+
+	# surfaces scarred earlier in the step count: the second scar moves on to its next neighbor
+	var cur := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(3, 0): MEADOW})
+	cur.map.surface[HOME] = MapData.Surface.SCARRED
+	cur.map.surface[Vector2i(2, 0)] = MapData.Surface.SCARRED
+	_put(cur, Vector2i(1, 0), MapData.Kind.FARM)
+	_put(cur, Vector2i(3, 0), MapData.Kind.FARM)
+	Rules.resolve_settlers(cur)
+	check(_scarred(cur, Vector2i(1, 0)) and _scarred(cur, Vector2i(3, 0)), "spread: a neighbor scarred earlier this step is skipped for the next")
+
+	# spreading removes camps, farms and ruins, and erases owner/worked
+	var rm := _tiny({Vector2i(0, 0): MEADOW, Vector2i(1, 0): FOREST, Vector2i(6, 0): MEADOW,
+		Vector2i(10, 0): MEADOW, Vector2i(11, 0): MEADOW, Vector2i(20, 0): MEADOW, Vector2i(21, 0): MEADOW})
+	Rules.new_town(rm, Vector2i(6, 0))
+	for sc in [Vector2i(0, 0), Vector2i(10, 0), Vector2i(20, 0)]:
+		rm.map.surface[sc] = MapData.Surface.SCARRED
+	_camp(rm, Vector2i(1, 0), 0)
+	_put(rm, Vector2i(11, 0), MapData.Kind.FARM, MapData.State.RUINED)
+	_farm(rm, Vector2i(21, 0), 0)
+	Rules.resolve_settlers(rm)
+	check(_scarred(rm, Vector2i(1, 0)) and not rm.owner.has(Vector2i(1, 0)), "spread: camp removed, owner erased")
+	check(_scarred(rm, Vector2i(11, 0)), "spread: ruined farm removed")
+	check(_scarred(rm, Vector2i(21, 0)) and not rm.owner.has(Vector2i(21, 0)) and not rm.worked.has(Vector2i(21, 0)), "spread: farm removed, owner/worked erased")
+
+
+# 11. recovery
+func _g2_recovery() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(3, 0): MEADOW, Vector2i(6, 0): MEADOW, Vector2i(9, 0): MEADOW, Vector2i(12, 0): MEADOW})
+	for h in [HOME, Vector2i(3, 0), Vector2i(6, 0), Vector2i(9, 0), Vector2i(12, 0)]:
+		Rules.new_town(s, h)
+	s.towns[0].resolve = 3
+	s.towns[1].resolve = 6
+	s.towns[2].resolve = 3
+	s.towns[2].hit = true
+	s.towns[3].resolve = 2
+	s.towns[3].alive = false
+	s.towns[4].resolve = 2
+	s.towns[4].alive = false
+	s.towns[4].hit = true
+	Rules.resolve_settlers(s)
+	check(s.towns[0].resolve == 4, "recovery: unhit 3 -> 4")
+	check(s.towns[1].resolve == 6, "recovery: 6 stays 6")
+	check(s.towns[2].resolve == 3, "recovery: hit town stays 3")
+	check(s.towns[3].resolve == 2 and not s.towns[3].alive, "recovery: dead unhit town doesn't recover")
+	check(s.towns[4].resolve == 2 and not s.towns[4].alive, "recovery: dead hit town unchanged")
+	check(s.towns.all(func(t): return t.hit == false), "recovery: hit cleared on every town")
+	Rules.resolve_settlers(s)
+	check(s.towns[2].resolve == 4, "recovery: last turn's hit town recovers next turn")
+
+
+# 12. landing
+func _g2_landing() -> void:
+	var h := Vector2i(0, 0)
+	var s := _tiny({h: MEADOW, Vector2i(5, 0): MEADOW})
+	Rules.new_town(s, Vector2i(5, 0))
+	s.next_wave = 0
+	s.landings.append({"hex": h})
+	check(Rules.legal_landing(s, h), "fixture: landing hex is legal")
+	Rules.resolve_settlers(s)
+	check(s.towns.size() == 2, "landing: a town is created (towns %d)" % s.towns.size())
+	if s.towns.size() == 2:
+		var t: Dictionary = s.towns[1]
+		check(t.id == 1 and t.home == h and t.resolve == 6 and t.hit == false and t.alive == true, "landing: new town id 1, home, resolve 6, alive (got %s)" % t)
+	check(_has_imp(s, h, MapData.Kind.VILLAGE) and s.map.surface[h] == MapData.Surface.DIRT, "landing: COMPLETE village on DIRT")
+	check(s.map.improvements.has(h) and s.map.improvements[h].turn == Rules.layout_turn(s, h), "landing: village turn = layout_turn")
+	check(s.next_wave == 1, "landing: next_wave advanced")
+	check(s.landings.is_empty(), "landing: landings cleared (no wave due on turn 2)")
+
+
+func _moved_map(with_town: bool) -> GameState:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): FOREST, Vector2i(0, 1): FOREST,
+		Vector2i(-2, 0): MEADOW, Vector2i(3, 0): MEADOW})
+	if with_town:
+		Rules.new_town(s, Vector2i(3, 0))
+	s.next_wave = 0
+	s.roots[HOME] = true
+	s.landings.append({"hex": HOME})
+	return s
+
+
+# 13. landing moved / skipped
+func _g2_landing_moved() -> void:
+	var s := _moved_map(true)
+	var keys: Array = s.map.terrain.keys()
+	keys.sort()
+	var best: Variant = null
+	for c in keys:
+		if Rules.legal_landing(s, c) and (best == null or Hex.distance(c, HOME) < Hex.distance(best, HOME)):
+			best = c
+	check(best == Vector2i(1, 0) and Hex.distance(best, Vector2i(3, 0)) < Rules.LANDING_SPACING, "fixture: nearest legal hex is (1, 0), within spacing of a town")
+	Rules.resolve_settlers(s)
+	check(s.towns.size() == 2 and s.towns[-1].home == best, "moved landing: town on the nearest legal hex %s" % [best])
+	check(_has_imp(s, Vector2i(1, 0), MapData.Kind.VILLAGE) and not s.map.improvements.has(HOME), "moved landing: village there, not on the rooted hex")
+	check(s.roots.has(HOME), "moved landing: the root stays")
+	check(s.next_wave == 1, "moved landing: next_wave advanced")
+
+	# ties: lowest (q, r)
+	var tie := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(0, 1): MEADOW, Vector2i(-1, 1): MEADOW})
+	tie.next_wave = 0
+	tie.roots[HOME] = true
+	tie.landings.append({"hex": HOME})
+	Rules.resolve_settlers(tie)
+	check(tie.towns.size() == 1 and tie.towns[0].home == Vector2i(-1, 1), "moved landing: distance tie -> lowest (q, r)")
+
+	var none := _moved_map(false)
+	for c in [Vector2i(1, 0), Vector2i(-2, 0), Vector2i(3, 0)]:
+		none.roots[c] = true
+	Rules.resolve_settlers(none)
+	check(none.towns.is_empty(), "no legal hex: no town")
+	check(not none.events.is_empty(), "no legal hex: the skip is logged")
+	check(none.next_wave == 1, "no legal hex: next_wave still advanced")
+	check(none.landings.is_empty(), "no legal hex: landings cleared")
+
+	var empty := _tiny({HOME: MEADOW})
+	empty.next_wave = 0
+	Rules.resolve_settlers(empty)
+	check(empty.next_wave == 1, "wave due, no landings: next_wave advanced")
+	var not_due := _tiny({HOME: MEADOW})
+	not_due.turn = 2
+	not_due.next_wave = 1
+	Rules.resolve_settlers(not_due)
+	check(not_due.next_wave == 1, "no wave due: next_wave unchanged")
+
+
+# 14. next turn
+func _g2_next_turn() -> void:
+	var a := Vector2i(1, 0)
+	var b := Vector2i(0, 1)
+	var landed := {}
+	for sd in 10:
+		var s := _tiny({HOME: MEADOW, a: MEADOW, b: MEADOW, Vector2i(6, 0): MEADOW}, sd)
+		Rules.new_town(s, HOME)
+		Rules.new_town(s, Vector2i(6, 0))
+		s.towns[1].alive = false
+		_set_intent(s, 1, Rules.FARM, Vector2i(9, 9))
+		s.turn = 2
+		s.next_wave = 1
+		s.phase = GameState.Phase.POWERS
+		s.used.append("tremor")
+		s.events.append("stale line")
+		Rules.resolve_settlers(s)
+		check(s.turn == 3, "next turn: turn 3 (seed %d)" % sd)
+		check(s.used.is_empty(), "next turn: used cleared (seed %d)" % sd)
+		check(s.phase == GameState.Phase.GROWTH, "next turn: phase GROWTH (seed %d)" % sd)
+		check(not "stale line" in s.events, "next turn: old events cleared (seed %d)" % sd)
+		check(s.next_wave == 1, "next turn: wave 2 not landed yet (seed %d)" % sd)
+		check(s.landings.size() == 1 and s.landings[0].hex in [a, b], "next turn: wave due on turn 3 rolled (seed %d, got %s)" % [sd, s.landings])
+		check(s.towns[1].intent == {"kind": Rules.FARM, "target": Vector2i(9, 9)}, "next turn: dead town's intent untouched (seed %d)" % sd)
+		var i: Dictionary = s.towns[0].intent
+		check(i == Rules.pick_intent(s, s.towns[0]), "next turn: live town has a fresh intent (seed %d)" % sd)
+		if s.landings.size() == 1:
+			landed[s.landings[0].hex] = true
+			check(i.kind == Rules.FARM and i.target in [a, b] and i.target != s.landings[0].hex, "next turn: Farm intent avoids the pending landing (seed %d, intent %s)" % [sd, i])
+	check(landed.size() == 2, "fixture: landings fell on both hexes over seeds 0-9")
+
+
+# 15. determinism
+func _g2_determinism() -> void:
+	var g: GameState = Rules.new_game(7)
+	for i in 4:
+		Rules.resolve_settlers(g)
+	var gd: int = g.digest()
+	var a: GameState = g.clone()
+	var b: GameState = g.clone()
+	Rules.resolve_settlers(a)
+	Rules.resolve_settlers(b)
+	check(a.digest() == b.digest() and _snap(a) == _snap(b), "two clones resolve to the same state")
+	check(g.digest() == gd, "resolving a clone leaves the original alone")
+	check(a.digest() != gd, "resolve changes the state")
+	var fresh: GameState = Rules.new_game(7)
+	for i in 5:
+		Rules.resolve_settlers(fresh)
+	check(fresh.digest() == a.digest(), "replay from new_game gives the same state")
+
+
+# 16. real maps, no player actions
+func _g2_real_maps() -> void:
+	var scarred_seeds := 0
+	var tried_total := 0
+	var tried_owned := 0
+	var usec := 0
+	var runs := 0
+	for sd in 30:
+		var s: GameState = Rules.new_game(sd)
+		var ever_owned := {}  # town id -> true once it owned a hex after some resolve
+		var ever_tried := {}  # town id -> true once it had a non-Idle intent
+		for i in 12:
+			for t in s.towns:
+				if t.alive and t.intent.kind != Rules.IDLE:
+					ever_tried[t.id] = true
+			var t0 := Time.get_ticks_usec()
+			Rules.resolve_settlers(s)
+			usec += Time.get_ticks_usec() - t0
+			runs += 1
+			for c in s.owner:
+				ever_owned[s.owner[c]] = true
+		var scars: int = s.map.surface.values().count(MapData.Surface.SCARRED)
+		if scars > 0:
+			scarred_seeds += 1
+		check(s.towns.size() >= 3, "real map: >= 3 towns after 12 turns (seed %d, got %d)" % [sd, s.towns.size()])
+		# A town can end owning nothing even with candidates left: overwork and spread (steps 2-3)
+		# scar its land, even a hex it built in the same resolve. So per town this is printed, not
+		# checked; the check below is over all towns that ever had a non-Idle intent.
+		var bare := []
+		for t in s.towns:
+			if not t.alive:
+				continue
+			if not ever_tried.has(t.id):
+				print("  seed %d: town %d at %s never had a candidate" % [sd, t.id, t.home])
+			else:
+				tried_total += 1
+				if ever_owned.has(t.id):
+					tried_owned += 1
+				else:
+					print("  seed %d: town %d at %s had intents but never owned a hex after a resolve" % [sd, t.id, t.home])
+			if s.owner.values().count(t.id) == 0:
+				var left: bool = not (Rules.candidates(s, t, Rules.FARM).is_empty() and Rules.candidates(s, t, Rules.CLEAR).is_empty())
+				bare.append("%d%s" % [t.id, "*" if left else ""])
+		if not bare.is_empty():
+			print("  seed %d: live towns owning nothing at the end (* = candidates left): %s" % [sd, ", ".join(bare)])
+		check(_roots_ok(s), "real map: every root on NATURAL unimproved soil (seed %d)" % sd)
+		print("seed %2d: towns %d, owned %d, scars %d, roots %d" % [sd, s.towns.size(), s.owner.size(), scars, s.roots.size()])
+	check(scarred_seeds >= 27, "real maps: scars on >= 27 of 30 seeds (got %d)" % scarred_seeds)
+	check(tried_owned * 10 >= tried_total * 9, "real maps: >= 90%% of towns with intents owned a hex at some point (%d of %d)" % [tried_owned, tried_total])
+	print("timing: resolve_settlers %.3f ms (avg of %d)" % [usec / 1000.0 / maxi(runs, 1), runs])
