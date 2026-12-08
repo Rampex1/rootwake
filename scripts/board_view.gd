@@ -8,6 +8,7 @@ const MapData = preload("res://scripts/map_data.gd")
 const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
 const Assets = preload("res://scripts/assets.gd")
 const Scatter = preload("res://scripts/scatter.gd")
+const RiverView = preload("res://scripts/river_view.gd")
 const T = Island.T
 
 const NONE := Vector2i(9999, 9999)  # "no hex" for the hover/select shader globals
@@ -32,6 +33,7 @@ var _layers_tex: ImageTexture
 var _ground: MeshInstance3D
 var _mat := ShaderMaterial.new()
 var scatter := Scatter.new()
+var river_view := RiverView.new()
 
 
 func _init() -> void:
@@ -46,6 +48,7 @@ func _init() -> void:
 	_ground.material_override = _mat
 	add_child(_ground)
 	add_child(scatter)
+	add_child(river_view)
 
 
 func build(m: MapData) -> void:
@@ -53,6 +56,7 @@ func build(m: MapData) -> void:
 	var t0 := Time.get_ticks_usec()
 	terrain.build(m)
 	_ground.mesh = terrain.mesh
+	river_view.build(terrain.rivers)
 	var side := 2 * LAYER_RADIUS + 1
 	surface_image = Image.create_empty(side, side, false, Image.FORMAT_R8)
 	for q in range(-LAYER_RADIUS, LAYER_RADIUS + 1):

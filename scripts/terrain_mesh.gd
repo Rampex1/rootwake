@@ -27,6 +27,16 @@ var _h := PackedFloat32Array()  # per-vertex height
 var _wx := PackedFloat32Array()  # per-vertex warp offset
 var _wz := PackedFloat32Array()
 var stage_ms := {}  # build timings, printed by board_view
+## Rivers as drawn: per path, the smoothed line with y = water level (never rises downstream).
+var rivers: Array[PackedVector3Array] = []
+var _channel := PackedByteArray()  # 1 where a vertex lies in a river channel (no props there)
+
+const CARVE_W := 0.34  # channel half-width
+const BED := 0.09      # riverbed depth below the water
+const BELOW := 0.04    # water level below the terrain it runs through
+const MOUTH := 0.3     # how far a river reaches into the sea
+const MOUTH_Y := -0.05 # water level where the river meets the sea, just under its surface
+const MOUTH_END := -0.35  # the ribbon dips to here in the sea, deeper than the sea's shore foam
 static var _indices := PackedInt32Array()
 
 
@@ -109,6 +119,8 @@ func build(map) -> void:
 			custom[v * 4 + 2] = minf(rock, 1.0)
 			custom[v * 4 + 3] = patch.get_noise_2d(px, pz) * 0.12
 			v += 1
+	var tr := Time.get_ticks_usec()
+	_carve_rivers(map)
 	var t1 := Time.get_ticks_usec()
 
 	var verts := PackedVector3Array()
@@ -146,7 +158,90 @@ func build(map) -> void:
 	var t2 := Time.get_ticks_usec()
 	tri = mesh.generate_triangle_mesh()
 	var t3 := Time.get_ticks_usec()
-	stage_ms = {"heights": (t1 - t0) / 1000.0, "mesh": (t2 - t1) / 1000.0, "trimesh": (t3 - t2) / 1000.0}
+	stage_ms = {"heights": (tr - t0) / 1000.0, "rivers": (t1 - tr) / 1000.0, "mesh": (t2 - t1) / 1000.0, "trimesh": (t3 - t2) / 1000.0}
+
+
+## Is xz inside a river channel? (nearest mesh vertex)
+func in_channel(xz: Vector2) -> bool:
+	var ix := clampi(roundi((xz.x - X0) / STEP), 0, NX)
+	var iz := clampi(roundi((xz.y - Z0) / STEP), 0, NZ)
+	return _channel[iz * (NX + 1) + ix] == 1
+
+
+## Smooths each river path along its true hex edges, sets its water level (running minimum of the
+## uncarved ground, ending at MOUTH_Y in the sea or at the river it joins), then lowers the vertices
+## near each segment toward the riverbed. Only vertices inside a segment's bounding box are visited.
+func _carve_rivers(map) -> void:
+	rivers.clear()
+	_channel.resize(_h.size())
+	_channel.fill(0)
+	for path in map.rivers.paths:
+		var pts: Array = path.map(func(k): return Hex.corner_pos(k))
+		var sea := Vector3.ZERO
+		for hx in Hex.corner_hexes(path[-1]):
+			if map.terrain.get(hx, T.OCEAN) == T.OCEAN:
+				sea += Hex.to_world(hx) - pts[-1]
+		if sea != Vector3.ZERO:
+			pts.append(pts[-1] + sea.normalized() * MOUTH)
+		for pass_i in 2:
+			pts = _chaikin(pts)
+		var line := PackedVector3Array()
+		var level := INF
+		for q: Vector3 in pts:
+			level = maxf(minf(level, height_at(Vector2(q.x, q.z)) - BELOW), MOUTH_Y)
+			line.append(Vector3(q.x, level, q.z))
+		if sea != Vector3.ZERO:
+			line[-1].y = MOUTH_END
+		else:  # a tributary ends at the level of the river it joins
+			line[-1].y = minf(line[-1].y, _level_near(line[-1]))
+		rivers.append(line)
+
+	var best := {}  # vertex index -> [distance, water level]
+	for line in rivers:
+		for j in line.size() - 1:
+			var a := line[j]
+			var b := line[j + 1]
+			var ix0 := maxi(int((minf(a.x, b.x) - CARVE_W - X0) / STEP), 0)
+			var ix1 := mini(int((maxf(a.x, b.x) + CARVE_W - X0) / STEP) + 1, NX)
+			var iz0 := maxi(int((minf(a.z, b.z) - CARVE_W - Z0) / STEP), 0)
+			var iz1 := mini(int((maxf(a.z, b.z) + CARVE_W - Z0) / STEP) + 1, NZ)
+			var ab := Vector2(b.x - a.x, b.z - a.z)
+			var len2 := maxf(ab.length_squared(), 1e-8)
+			for iz in range(iz0, iz1 + 1):
+				for ix in range(ix0, ix1 + 1):
+					var p := Vector2(X0 + ix * STEP - a.x, Z0 + iz * STEP - a.z)
+					var t := clampf(p.dot(ab) / len2, 0.0, 1.0)
+					var d := p.distance_to(ab * t)
+					var i := iz * (NX + 1) + ix
+					if d < CARVE_W + 0.05 and (not best.has(i) or d < best[i][0]):
+						best[i] = [d, lerpf(a.y, b.y, t)]
+	for i in best:
+		var d: float = best[i][0]
+		var bed: float = best[i][1] - BED
+		_h[i] = minf(_h[i], lerpf(bed, _h[i], smoothstep(0.0, CARVE_W, d)))
+		_channel[i] = 1
+
+
+func _level_near(p: Vector3) -> float:
+	var bd := INF
+	var y := p.y
+	for line in rivers:
+		for q in line:
+			var d := Vector2(q.x - p.x, q.z - p.z).length_squared()
+			if d < bd:
+				bd = d
+				y = q.y
+	return y
+
+
+## Chaikin corner cutting: each segment -> its 1/4 and 3/4 points; endpoints kept.
+static func _chaikin(pts: Array) -> Array:
+	var out: Array = [pts[0]]
+	for i in pts.size() - 1:
+		out.append(pts[i].lerp(pts[i + 1], 0.25))
+		out.append(pts[i].lerp(pts[i + 1], 0.75))
+	out.append(pts[-1])
+	return out
 
 
 ## Height of the rendered surface at xz (same triangles and interpolation as the mesh).

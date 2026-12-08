@@ -146,10 +146,22 @@ func _init() -> void:
 	var land := 0
 	var bad := 0
 	var tree_models: Array = Scatter.FAMILY["tree"][0]
+	var river_bad := 0
+	var river_pts := 0
 	for s in 30:
 		var m := MapData.generate(s, 9)
 		var t2 = TerrainMesh.new()
 		t2.build(m)
+		# drawn rivers: one line per path; water never rises; carved ground lies under the water
+		check(t2.rivers.size() == m.rivers.paths.size(), "one drawn river per path (seed %d)" % s)
+		for line in t2.rivers:
+			for j in line.size():
+				if j > 0 and line[j].y > line[j - 1].y + 1e-5:
+					river_bad += 1
+				if line[j].y >= 0.0:
+					river_pts += 1
+					if t2.height_at(Vector2(line[j].x, line[j].z)) > line[j].y - 0.02:
+						river_bad += 1
 		for h in m.terrain:
 			if m.terrain[h] == T.OCEAN:
 				continue
@@ -160,7 +172,7 @@ func _init() -> void:
 			props += a.size()
 			for p in a:
 				var xz := Vector2(p.xform.origin.x, p.xform.origin.z)
-				if t2.look_owner(xz) != h or t2.height_at(xz) < Scatter.MIN_H:
+				if t2.look_owner(xz) != h or t2.height_at(xz) < Scatter.MIN_H or t2.in_channel(xz):
 					bad += 1
 			if m.terrain[h] == T.FOREST:
 				forests += 1
@@ -168,7 +180,9 @@ func _init() -> void:
 	print("scatter: %.1f trees per forest hex, %.1f props per land hex" % [float(trees) / forests, float(props) / land])
 	check(float(trees) / forests >= 8.0, "forest hexes average >= 8 trees")
 	check(float(props) / land >= 3.0, "land hexes average >= 3 props")
-	check(bad == 0, "%d props off their hex's drawn terrain or below the shoreline" % bad)
+	print("rivers: %d water points checked" % river_pts)
+	check(river_bad == 0, "%d river points rise downstream or lie above the carved ground" % river_bad)
+	check(bad == 0, "%d props in a river channel, off their hex's drawn terrain or below the shoreline" % bad)
 
 	board.free()
 	print("view tests: %d failure(s)" % fails)

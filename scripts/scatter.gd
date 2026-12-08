@@ -1,7 +1,7 @@
 extends Node3D
 ## Trees, bushes, rocks and plants as MultiMeshes: one per model per chunk. A chunk owns whole hexes
 ## (by hex center), so refresh(c) rebuilds exactly one chunk. Each hex is seeded on its own, so its
-## props don't change when another hex changes.
+## props don't change when another hex changes. No props in river channels.
 
 const Hex = preload("res://scripts/hex.gd")
 const Island = preload("res://scripts/island.gd")
@@ -80,7 +80,7 @@ static func plan(m: MapData, tm, c: Vector2i) -> Array:
 			if tm.look_owner(xz) != c:
 				continue  # would stand on a neighbor's drawn terrain
 			var h: float = tm.height_at(xz)
-			if h < MIN_H or (spec.size() > 2 and h > spec[2]):
+			if h < MIN_H or (spec.size() > 2 and h > spec[2]) or tm.in_channel(xz):
 				continue
 			var box := Assets.model_mesh(model).get_aabb()
 			var s: float = fam[1] / maxf(box.size.y, maxf(box.size.x, box.size.z)) * jit  # scaled to the family size

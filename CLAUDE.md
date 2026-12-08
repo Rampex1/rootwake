@@ -30,6 +30,7 @@ mechanics wholesale from any existing game.
 - `scripts/camera_rig.gd`: pan/zoom/rotate; drives depth-of-field
 - `scripts/main.gd`: wires it together; `main.tscn` holds lighting and environment (tweak in the editor)
 - `shaders/water.gdshader`: depth-based shallow color and shore foam
+- `scripts/river_view.gd` + `shaders/river.gdshader`: river ribbons on `terrain_mesh.rivers` (smoothed, water level never rises; channels carved in the mesh)
 
 Rule: game logic stays out of view scripts, so it can be tested headless.
 Use `preload` consts, not `class_name` (keeps headless `--script` runs working).
