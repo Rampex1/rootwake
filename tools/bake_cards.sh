@@ -1,5 +1,5 @@
 #!/bin/sh
-# Bakes art/cards/*.svg to assets/cards/*.png with headless Chrome (Godot's SVG importer has no
+# Bakes art/cards/*.svg (written by tools/draw_cards.py) to assets/cards/*.png with headless Chrome (Godot's SVG importer has no
 # filters, and the art is all filters). The PNGs are committed, so only rerun after editing an SVG:
 #   sh tools/bake_cards.sh && godot --headless --import
 set -e
