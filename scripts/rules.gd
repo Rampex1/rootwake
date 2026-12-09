@@ -16,7 +16,7 @@ const START_POWERS: Array[String] = ["tremor", "overgrow"]
 const DRAFT: Array[String] = ["mist", "flood"]
 const WAVES := [[1, 1], [3, 1], [5, 1], [8, 1]]  # [turn, towns]; each lands at the end of its turn
 const LANDING_SPACING := 3  # hexes between a landing and any town or same-wave landing
-const MAX_RESOLVE := 6
+const MAX_RESOLVE := 4
 const SOIL := [T.FOREST, T.MEADOW, T.HILLS]  # the terrain settlers work; roots live only here
 const FARM := "farm"  # intent kinds
 const CLEAR := "clear"
@@ -25,7 +25,10 @@ const OVERWORK_TURNS := 3  # a farm worked this many turns scars its hex
 const FARMS_WANTED := 2  # a town farms before it clears while it has fewer farms than this
 const GATHER_ENERGY := 3
 const AWAKEN_ENERGY := 1
-const RANGE := 1  # a power's target is within this many hexes of a root
+const RANGE := 2  # a power's target is within this many hexes of a root
+const SPREAD_REACH := 2  # a new root is within this many hexes of a root
+const REUSE_COST := 1  # each extra use of a power in a turn costs this much more
+const SCAR_LOSE_PER := 5  # lose when SCAR_LOSE_PER * scars >= land (5 = 20%)
 const POWERS := {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost": 1}, "flood": {"cost": 3}}
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
@@ -329,8 +332,8 @@ static func legal(s: GameState, a: Dictionary) -> String:
 					return "roots grow only in untouched forest, meadow or hills"
 				if s.roots.has(c):
 					return "already rooted"
-				if not Hex.neighbors(c).any(func(n): return s.roots.has(n)):
-					return "roots spread only next to a root"
+				if not s.roots.keys().any(func(r): return Hex.distance(r, c) <= SPREAD_REACH):
+					return "roots spread at most %d hexes from a root" % SPREAD_REACH
 				return ""
 		return "unknown growth option"
 	if a.get("type") != "power":
@@ -340,9 +343,7 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	var id := str(a.get("id", ""))
 	if not id in s.powers:
 		return "%s is not awakened" % id
-	if id in s.used:
-		return "%s was already used this turn" % id
-	if POWERS[id].cost > s.energy:
+	if cost(s, id) > s.energy:
 		return "not enough energy"
 	if not c is Vector2i or not m.terrain.has(c) or not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
 		return "out of range: target a hex within %d of a root" % RANGE
@@ -379,7 +380,7 @@ static func apply(s: GameState, a: Dictionary) -> void:
 		s.phase = GameState.Phase.POWERS
 		assert_roots(s)
 		return
-	s.energy -= POWERS[a.id].cost
+	s.energy -= cost(s, a.id)
 	s.used.append(a.id)
 	s.events.append("%s on %s" % [a.id, c])
 	match a.id:
@@ -440,7 +441,7 @@ static func end_check(s: GameState, final: bool) -> void:
 				scars += 1
 	var live := s.towns.any(func(t): return t.alive)
 	var why := ""
-	if 4 * scars >= land:
+	if SCAR_LOSE_PER * scars >= land:
 		why = "the land is too scarred (%d of %d hexes)" % [scars, land]
 	elif s.roots.is_empty():
 		why = "the spirit has no roots left"
@@ -456,6 +457,11 @@ static func end_check(s: GameState, final: bool) -> void:
 	s.phase = GameState.Phase.OVER
 	s.reason = why
 	s.events.append("game over: %s" % why)
+
+
+## A power's cost now: its base cost, plus REUSE_COST per use already this turn.
+static func cost(s: GameState, id: String) -> int:
+	return POWERS[id].cost + REUSE_COST * s.used.count(id)
 
 
 ## Energy gained at the start of a turn: 1, plus 1 per 2 rooted forests.

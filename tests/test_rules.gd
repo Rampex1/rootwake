@@ -90,7 +90,7 @@ func _init() -> void:
 	check(Rules.DRAFT == ["mist", "flood"], "DRAFT")
 	check(Rules.WAVES == [[1, 1], [3, 1], [5, 1], [8, 1]], "WAVES")
 	check(Rules.LANDING_SPACING == 3, "LANDING_SPACING")
-	check(Rules.MAX_RESOLVE == 6, "MAX_RESOLVE")
+	check(Rules.MAX_RESOLVE == 4, "MAX_RESOLVE")
 
 	# 1. bare maps: no settlements, same terrain as the demo map
 	for s in 10:
@@ -476,7 +476,7 @@ func _init() -> void:
 		var w: GameState = Rules.new_game(sd2)
 		var home: Vector2i = w.landings[0].hex
 		w.landings.clear()
-		w.towns.append({"id": 0, "home": home, "resolve": 6, "hit": false, "alive": true, "intent": {}})
+		w.towns.append({"id": 0, "home": home, "resolve": Rules.MAX_RESOLVE, "hit": false, "alive": true, "intent": {}})
 		w.map.set_improvement(home, MapData.Improvement.new(MapData.Kind.VILLAGE, MapData.State.COMPLETE))
 		w.turn = 3
 		w.next_wave = 1
@@ -499,7 +499,7 @@ func _init() -> void:
 	var fb: GameState = Rules.new_game(7)
 	var fb_home: Vector2i = fb.landings[0].hex
 	fb.landings.clear()
-	fb.towns.append({"id": 0, "home": fb_home, "resolve": 6, "hit": false, "alive": true, "intent": {}})
+	fb.towns.append({"id": 0, "home": fb_home, "resolve": Rules.MAX_RESOLVE, "hit": false, "alive": true, "intent": {}})
 	fb.turn = 3
 	fb.next_wave = 1
 	var near_legal := 0
@@ -540,6 +540,7 @@ func _init() -> void:
 
 	_test_g2()
 	_test_g3()
+	_test_g4()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -661,7 +662,7 @@ func _g2_consts() -> void:
 func _g2_new_town() -> void:
 	var s := _tiny({HOME: MEADOW, Vector2i(3, 0): BEACH}, 4)
 	var t: Dictionary = Rules.new_town(s, HOME)
-	var want := {"id": 0, "home": HOME, "resolve": 6, "hit": false, "alive": true, "intent": {"kind": "idle", "target": null}}
+	var want := {"id": 0, "home": HOME, "resolve": Rules.MAX_RESOLVE, "hit": false, "alive": true, "intent": {"kind": "idle", "target": null}}
 	check(t == want, "new_town returns a fresh town (got %s)" % t)
 	check(s.towns.size() == 1 and s.towns[0] == want, "new_town appends it")
 	check(_has_imp(s, HOME, MapData.Kind.VILLAGE), "new_town places a COMPLETE village")
@@ -1033,7 +1034,7 @@ func _g2_recovery() -> void:
 	for h in [HOME, Vector2i(3, 0), Vector2i(6, 0), Vector2i(9, 0), Vector2i(12, 0)]:
 		Rules.new_town(s, h)
 	s.towns[0].resolve = 3
-	s.towns[1].resolve = 6
+	s.towns[1].resolve = Rules.MAX_RESOLVE
 	s.towns[2].resolve = 3
 	s.towns[2].hit = true
 	s.towns[3].resolve = 2
@@ -1043,13 +1044,14 @@ func _g2_recovery() -> void:
 	s.towns[4].hit = true
 	Rules.resolve_settlers(s)
 	check(s.towns[0].resolve == 4, "recovery: unhit 3 -> 4")
-	check(s.towns[1].resolve == 6, "recovery: 6 stays 6")
+	check(s.towns[1].resolve == Rules.MAX_RESOLVE, "recovery: full (MAX_RESOLVE) stays full")
 	check(s.towns[2].resolve == 3, "recovery: hit town stays 3")
 	check(s.towns[3].resolve == 2 and not s.towns[3].alive, "recovery: dead unhit town doesn't recover")
 	check(s.towns[4].resolve == 2 and not s.towns[4].alive, "recovery: dead hit town unchanged")
 	check(s.towns.all(func(t): return t.hit == false), "recovery: hit cleared on every town")
 	Rules.resolve_settlers(s)
 	check(s.towns[2].resolve == 4, "recovery: last turn's hit town recovers next turn")
+	check(s.towns[0].resolve == Rules.MAX_RESOLVE and s.towns[1].resolve == Rules.MAX_RESOLVE, "recovery: caps at MAX_RESOLVE")
 
 
 # 12. landing
@@ -1065,7 +1067,7 @@ func _g2_landing() -> void:
 	check(s.towns.size() == 2, "landing: a town is created (towns %d)" % s.towns.size())
 	if s.towns.size() == 2:
 		var t: Dictionary = s.towns[1]
-		check(t.id == 1 and t.home == h and t.resolve == 6 and t.hit == false and t.alive == true, "landing: new town id 1, home, resolve 6, alive (got %s)" % t)
+		check(t.id == 1 and t.home == h and t.resolve == Rules.MAX_RESOLVE and t.hit == false and t.alive == true, "landing: new town id 1, home, full resolve, alive (got %s)" % t)
 	check(_has_imp(s, h, MapData.Kind.VILLAGE) and s.map.surface[h] == MapData.Surface.DIRT, "landing: COMPLETE village on DIRT")
 	check(s.map.improvements.has(h) and s.map.improvements[h].turn == Rules.layout_turn(s, h), "landing: village turn = layout_turn")
 	check(s.next_wave == 1, "landing: next_wave advanced")
@@ -1238,7 +1240,7 @@ func _g2_real_maps() -> void:
 
 
 ## Since G3, step 6 ends a game with no roots, or with no towns once every wave is in. Tests that
-## look past step 6 add this far-off forest (4 hexes, so a scar or two stays under the 25% loss)
+## look past step 6 add this far-off forest (4 hexes, so a scar stays under the 20% loss)
 ## and root it, with the last wave still pending.
 const SPARE: Array[Vector2i] = [Vector2i(-6, 0), Vector2i(-6, 1), Vector2i(-5, 0), Vector2i(-5, -1)]
 
@@ -1354,17 +1356,19 @@ func _imp_at(s: GameState, c: Vector2i, kind: int, state: int) -> bool:
 	return s.map.improvements.has(c) and s.map.improvements[c].kind == kind and s.map.improvements[c].state == state
 
 
-## Town 0 at HOME (farm (0, 1), camp (-1, 0), intent Farm (0, -1)); the only root at (1, 0) FOREST;
-## town 1 at (3, 0), 2 hexes from the root (farm (4, 0)). Ready: phase POWERS, energy 10, all powers.
+## Town 0 at HOME (farm (0, 1), camp (-1, 0) 2 from the root, intent Farm (0, -1)); the only root at
+## (1, 0) FOREST; town 1 at (4, 0), 3 hexes from the root (farm (5, 0), camp (4, -1) 3 from the root).
+## Ready: phase POWERS, energy 10, all powers.
 func _g3_town_map() -> GameState:
 	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(0, 1): MEADOW, Vector2i(-1, 0): FOREST,
-		Vector2i(0, -1): MEADOW, Vector2i(3, 0): MEADOW, Vector2i(4, 0): MEADOW})
+		Vector2i(0, -1): MEADOW, Vector2i(4, 0): MEADOW, Vector2i(5, 0): MEADOW, Vector2i(4, -1): FOREST})
 	Rules.new_town(s, HOME)
-	Rules.new_town(s, Vector2i(3, 0))
+	Rules.new_town(s, Vector2i(4, 0))
 	s.roots[Vector2i(1, 0)] = true
 	_farm(s, Vector2i(0, 1), 0)
 	_camp(s, Vector2i(-1, 0), 0)
-	_farm(s, Vector2i(4, 0), 1)
+	_farm(s, Vector2i(5, 0), 1)
+	_camp(s, Vector2i(4, -1), 1)
 	_set_intent(s, 0, Rules.FARM, Vector2i(0, -1))
 	_g3_ready(s)
 	return s
@@ -1390,7 +1394,7 @@ func _g3_refused(g: Game, action: Dictionary, label: String) -> void:
 
 
 func _g3_consts() -> void:
-	check(Rules.GATHER_ENERGY == 3 and Rules.AWAKEN_ENERGY == 1 and Rules.RANGE == 1, "GATHER_ENERGY, AWAKEN_ENERGY, RANGE")
+	check(Rules.GATHER_ENERGY == 3 and Rules.AWAKEN_ENERGY == 1 and Rules.RANGE == 2, "GATHER_ENERGY, AWAKEN_ENERGY, RANGE")
 	check(Rules.TREMOR_DAMAGE == 2 and Rules.FLOOD_DAMAGE == 2 and Rules.OVERGROW_DAMAGE == 1, "power damages")
 	check(Rules.POWERS == {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost": 1}, "flood": {"cost": 3}},
 		"POWERS costs (got %s)" % [Rules.POWERS])
@@ -1479,7 +1483,7 @@ func _g3_growth() -> void:
 		Vector2i(1, -1): "improved (ruin on NATURAL ground)",
 		Vector2i(-1, 1): "already rooted",
 		Vector2i(0, 0): "the root itself",
-		Vector2i(3, 0): "not next to a root",
+		Vector2i(3, 0): "3 from the nearest root",
 	}
 	for c in bad:
 		var r := _g3_spread_map()
@@ -1499,13 +1503,14 @@ func _g3_power_refusals() -> void:
 	check(Rules.legal(g.state, _pw("overgrow", Vector2i(0, 1))) == "", "fixture: overgrow on the farm legal")
 	_g3_refused(g, _pw("mist", HOME), "mist before awaken (not owned)")
 	_g3_refused(g, _pw("nope", HOME), "unknown power")
-	_g3_refused(g, _pw("tremor", Vector2i(3, 0)), "tremor on a town 2 from every root")
-	_g3_refused(g, _pw("overgrow", Vector2i(-1, 0)), "overgrow on a camp 2 from every root")
+	_g3_refused(g, _pw("tremor", Vector2i(4, 0)), "tremor on a town 3 from every root")
+	_g3_refused(g, _pw("overgrow", Vector2i(4, -1)), "overgrow on a camp 3 from every root")
 	_g3_refused(g, _pw("tremor", Vector2i(0, -1)), "tremor on a hex with no town")
 	_g3_refused(g, _pw("tremor", Vector2i(0, 1)), "tremor on a farm, not a home")
 	_g3_refused(g, _pw("overgrow", Vector2i(1, 0)), "overgrow on a NATURAL hex")
 	g.state.used.append("tremor")
-	_g3_refused(g, _pw("tremor", HOME), "tremor already used this turn")
+	g.state.energy = 1
+	_g3_refused(g, _pw("tremor", HOME), "tremor reused this turn (cost 2) with 1 energy")
 	g.state.used.clear()
 	g.state.energy = 0
 	_g3_refused(g, _pw("tremor", HOME), "tremor with 0 energy")
@@ -1526,11 +1531,11 @@ func _g3_power_refusals() -> void:
 func _g3_tremor() -> void:
 	var s := _g3_town_map()
 	Rules.apply(s, _pw("tremor", HOME))
-	check(s.towns[0].resolve == 4 and s.towns[0].hit, "tremor: -2 and hit (got %s)" % [s.towns[0]])
-	check(s.towns[0].alive, "tremor: town still alive at 4")
+	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 2 and s.towns[0].hit, "tremor: -2 and hit (got %s)" % [s.towns[0]])
+	check(s.towns[0].alive, "tremor: town still alive at 2")
 	check(s.energy == 9 and s.used == ["tremor"], "tremor: pays 1, marked used")
 	check(not s.events.is_empty(), "tremor: an event is logged")
-	check(s.towns[1].resolve == 6 and not s.towns[1].hit, "tremor: other town untouched")
+	check(s.towns[1].resolve == Rules.MAX_RESOLVE and not s.towns[1].hit, "tremor: other town untouched")
 	check(s.phase == GameState.Phase.POWERS, "tremor: still POWERS")
 
 	var l := _g3_town_map()
@@ -1545,7 +1550,7 @@ func _g3_tremor() -> void:
 	check(_imp_at(l, Vector2i(0, 1), MapData.Kind.FARM, MapData.State.RUINED) and l.map.surface[Vector2i(0, 1)] == MapData.Surface.FARMLAND, "leave: farm RUINED on FARMLAND")
 	check(_imp_at(l, Vector2i(-1, 0), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED) and l.map.surface[Vector2i(-1, 0)] == MapData.Surface.CLEARED, "leave: camp RUINED on CLEARED")
 	check(not l.owner.has(Vector2i(0, 1)) and not l.owner.has(Vector2i(-1, 0)) and not l.worked.has(Vector2i(0, 1)), "leave: owner/worked erased")
-	check(_has_imp(l, Vector2i(4, 0), MapData.Kind.FARM) and l.owner.get(Vector2i(4, 0), -1) == 1, "leave: other town's farm untouched")
+	check(_has_imp(l, Vector2i(5, 0), MapData.Kind.FARM) and l.owner.get(Vector2i(5, 0), -1) == 1, "leave: other town's farm untouched")
 	check(l.phase == GameState.Phase.POWERS and l.result == GameState.Result.NONE, "leave: a town remains, no end")
 	check(_roots_ok(l), "leave: root invariant")
 	l.used.clear()
@@ -1553,11 +1558,12 @@ func _g3_tremor() -> void:
 
 	var d := _g3_town_map()
 	Rules.damage(d, d.towns[1], 2)
-	check(d.towns[1].resolve == 4 and d.towns[1].hit and d.towns[1].alive, "damage: -2, hit")
+	check(d.towns[1].resolve == Rules.MAX_RESOLVE - 2 and d.towns[1].hit and d.towns[1].alive, "damage: -2, hit")
 	Rules.damage(d, d.towns[1], 10)
 	check(d.towns[1].resolve == 0 and not d.towns[1].alive, "damage past 0: resolve 0, leaves")
-	check(_imp_at(d, Vector2i(4, 0), MapData.Kind.FARM, MapData.State.RUINED) and not d.owner.has(Vector2i(4, 0)), "damage -> leave ruins its farm")
-	check(d.towns[0].alive and d.towns[0].resolve == 6 and not d.towns[0].hit, "damage: town 0 untouched")
+	check(_imp_at(d, Vector2i(5, 0), MapData.Kind.FARM, MapData.State.RUINED) and not d.owner.has(Vector2i(5, 0)), "damage -> leave ruins its farm")
+	check(_imp_at(d, Vector2i(4, -1), MapData.Kind.LUMBER_CAMP, MapData.State.RUINED) and not d.owner.has(Vector2i(4, -1)), "damage -> leave ruins its camp")
+	check(d.towns[0].alive and d.towns[0].resolve == Rules.MAX_RESOLVE and not d.towns[0].hit, "damage: town 0 untouched")
 
 
 # 5. mist
@@ -1569,7 +1575,7 @@ func _g3_mist() -> void:
 	check(s.towns[0].intent == {"kind": "idle", "target": null}, "mist: intent idle")
 	check(s.towns[0].hit, "mist: hit")
 	check(s.energy == 9 and s.used == ["mist"], "mist: pays 1, marked used")
-	check(Rules.legal(s, _pw("mist", HOME)) != "", "mist refused on an idle town (and used)")
+	check(Rules.legal(s, _pw("mist", HOME)) != "", "mist refused on an idle town")
 	Rules.resolve_settlers(s)
 	check(not s.map.improvements.has(Vector2i(0, -1)) and not s.owner.has(Vector2i(0, -1)), "mist: the town built nothing")
 	check(s.towns[0].resolve == 3, "mist: no recovery that resolve (got %d)" % s.towns[0].resolve)
@@ -1628,7 +1634,7 @@ func _g3_overgrow() -> void:
 
 ## Root and target T = (0, 0) FOREST, a river on its edge to (1, -1) (if river). Town 0 at (2, 0) owns farm
 ## (1, 0) and camp (1, -1); town 1 at (-2, 0) owns farm (-1, 0); town 2 at (-3, 3) owns farm (-2, 2)
-## (2 from T); town 3's village at (-1, 1), next to T. A ruined farm (0, -1), no owner. All resolve 5.
+## (2 from T); town 3's village at (-1, 1), next to T. A ruined farm (0, -1), no owner. All resolve 4.
 func _g3_flood_map(river: bool) -> GameState:
 	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(1, -1): FOREST, Vector2i(-1, 0): MEADOW,
 		Vector2i(2, 0): MEADOW, Vector2i(-2, 0): MEADOW, Vector2i(-1, 1): MEADOW, Vector2i(-3, 3): MEADOW,
@@ -1637,7 +1643,7 @@ func _g3_flood_map(river: bool) -> GameState:
 	for h in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(-3, 3), Vector2i(-1, 1)]:
 		Rules.new_town(s, h)
 	for t in s.towns:
-		t["resolve"] = 5
+		t["resolve"] = 4
 	_farm(s, Vector2i(1, 0), 0)
 	_camp(s, Vector2i(1, -1), 0)
 	_farm(s, Vector2i(-1, 0), 1)
@@ -1663,10 +1669,10 @@ func _g3_flood() -> void:
 	check(_imp_at(s, Vector2i(-1, 0), MapData.Kind.FARM, MapData.State.RUINED), "flood: town 1's farm RUINED")
 	for c in [Vector2i(1, 0), Vector2i(1, -1), Vector2i(-1, 0)]:
 		check(not s.owner.has(c) and not s.worked.has(c), "flood: owner/worked erased at %s" % c)
-	check(s.towns[0].resolve == 3 and s.towns[0].hit, "flood: town 0 lost two hexes, -2 once (got %d)" % s.towns[0].resolve)
-	check(s.towns[1].resolve == 3 and s.towns[1].hit, "flood: town 1 lost one hex, -2")
-	check(s.towns[2].resolve == 5 and not s.towns[2].hit, "flood: town 2 (farm 2 away) unchanged, not hit")
-	check(s.towns[3].resolve == 5 and not s.towns[3].hit, "flood: town 3 (village next to T) unchanged, not hit")
+	check(s.towns[0].resolve == 2 and s.towns[0].hit, "flood: town 0 lost two hexes, -2 once (got %d)" % s.towns[0].resolve)
+	check(s.towns[1].resolve == 2 and s.towns[1].hit, "flood: town 1 lost one hex, -2")
+	check(s.towns[2].resolve == 4 and not s.towns[2].hit, "flood: town 2 (farm 2 away) unchanged, not hit")
+	check(s.towns[3].resolve == 4 and not s.towns[3].hit, "flood: town 3 (village next to T) unchanged, not hit")
 	check(_has_imp(s, Vector2i(-2, 2), MapData.Kind.FARM) and s.owner.get(Vector2i(-2, 2), -1) == 2 and s.worked.get(Vector2i(-2, 2), -1) == 0, "flood: a farm 2 away is untouched")
 	check(_has_imp(s, Vector2i(-1, 1), MapData.Kind.VILLAGE) and _has_imp(s, Vector2i(2, 0), MapData.Kind.VILLAGE), "flood: villages stay COMPLETE")
 	check(_imp_at(s, Vector2i(0, -1), MapData.Kind.FARM, MapData.State.RUINED), "flood: an un-owned ruin stays a ruin")
@@ -1705,8 +1711,9 @@ func _g3_income() -> void:
 
 # 9. end check
 func _g3_end_check() -> void:
-	# scars: lose at 4 * scars >= land (OCEAN not land)
-	for pair in [[8, 2], [9, 3]]:
+	# scars: lose at 5 * scars >= land (20%; OCEAN not land). Land 9 catches a land / 5 integer bug
+	# (1 scar would lose), land 10 a 4x or a > bug (2 scars wouldn't), land 11 sits just under 3.
+	for pair in [[9, 2], [10, 2], [11, 3]]:
 		var land: int = pair[0]
 		var k: int = pair[1]
 		for scars in [k - 1, k]:
@@ -1935,3 +1942,190 @@ func _g3_determinism() -> void:
 		var a := _g3_play(sd)
 		var b := _g3_play(sd)
 		check(a == b, "same scripted game twice gives the same digest, result and reason (seed %d)" % sd)
+
+
+# --- G4: tuning (MAX_RESOLVE 4, RANGE 2, SPREAD_REACH 2, reusable powers, 20% scar loss) ---
+
+func _test_g4() -> void:
+	_g4_consts()
+	_g4_spread_reach()
+	_g4_reuse()
+	_g4_range()
+	_g4_scar_threshold()
+
+
+func _g4_consts() -> void:
+	check(Rules.SPREAD_REACH == 2, "SPREAD_REACH")
+	check(Rules.REUSE_COST == 1, "REUSE_COST")
+	check(Rules.SCAR_LOSE_PER == 5, "SCAR_LOSE_PER")
+
+
+## Root (0, 0) FOREST; a row of free meadows (1..4, 0); at distance 2 from the root: (-2, 0) BEACH,
+## (0, -2) HILLS CLEARED, (2, -2) MEADOW with a ruined farm on NATURAL ground, (-2, 2) MEADOW rooted.
+func _g4_spread_map() -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(3, 0): MEADOW,
+		Vector2i(4, 0): MEADOW, Vector2i(-2, 0): BEACH, Vector2i(0, -2): HILLS, Vector2i(2, -2): MEADOW, Vector2i(-2, 2): MEADOW})
+	s.roots[Vector2i(0, 0)] = true
+	s.roots[Vector2i(-2, 2)] = true
+	s.map.surface[Vector2i(0, -2)] = MapData.Surface.CLEARED
+	_put(s, Vector2i(2, -2), MapData.Kind.FARM, MapData.State.RUINED)
+	s.map.surface[Vector2i(2, -2)] = MapData.Surface.NATURAL
+	return s
+
+
+# 1. spread reach
+func _g4_spread_reach() -> void:
+	var s := _g4_spread_map()
+	check(Hex.distance(Vector2i(0, 0), Vector2i(2, 0)) == 2 and Hex.distance(Vector2i(-2, 2), Vector2i(2, 0)) == 4, "fixture: (2, 0) is 2 from the nearest root")
+	check(Rules.legal(s, _spread(Vector2i(2, 0))) == "", "spread legal 2 from a root (got %s)" % Rules.legal(s, _spread(Vector2i(2, 0))))
+	check(Rules.legal(s, _spread(Vector2i(1, 0))) == "", "spread still legal next to a root")
+	check(Rules.legal(s, _spread(Vector2i(3, 0))) != "", "spread refused 3 from the nearest root, with a reason")
+	Rules.apply(s, _spread(Vector2i(2, 0)))
+	check(s.roots.has(Vector2i(2, 0)) and s.roots.size() == 3 and _roots_ok(s), "spread 2 away adds the root")
+	s.phase = GameState.Phase.GROWTH
+	check(Rules.legal(s, _spread(Vector2i(4, 0))) == "", "the new root extends the reach: (4, 0) now 2 from a root")
+
+	var bad := {
+		Vector2i(-2, 0): "BEACH (not soil)",
+		Vector2i(0, -2): "CLEARED (not NATURAL)",
+		Vector2i(2, -2): "improved (ruin on NATURAL ground)",
+		Vector2i(-2, 2): "already rooted",
+	}
+	for c in bad:
+		var r := _g4_spread_map()
+		check(Hex.distance(Vector2i(0, 0), c) == 2, "fixture: %s is 2 from the root" % c)
+		check(Rules.legal(r, _spread(c)) != "", "spread 2 away refused on %s %s" % [bad[c], c])
+	var h := _g4_spread_map()
+	h.map.surface[Vector2i(0, -2)] = MapData.Surface.NATURAL
+	check(Rules.legal(h, _spread(Vector2i(0, -2))) == "", "spread legal on NATURAL hills 2 from a root")
+
+
+## Root (0, 0) FOREST; towns 0, 1, 2 at (1, 0), (-1, 0), (0, 1), each next to it. Ready, energy 10.
+func _g4_three_towns() -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): MEADOW, Vector2i(0, 1): MEADOW})
+	s.roots[Vector2i(0, 0)] = true
+	for h in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1)]:
+		Rules.new_town(s, h)
+	_g3_ready(s)
+	return s
+
+
+# 2. reuse: each extra use of a power in a turn costs REUSE_COST more
+func _g4_reuse() -> void:
+	# the same town twice, with exactly enough energy for 1 + 2
+	var s := _g3_town_map()
+	s.energy = 3
+	check(Rules.cost(s, "tremor") == 1, "cost: first tremor 1")
+	Rules.apply(s, _pw("tremor", HOME))
+	check(s.energy == 2, "reuse: first tremor pays 1 (energy %d)" % s.energy)
+	check(s.used == ["tremor"], "reuse: used after one tremor (got %s)" % [s.used])
+	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 2 and s.towns[0].alive, "reuse: first tremor -2")
+	check(Rules.cost(s, "tremor") == 2, "cost: second tremor 2")
+	check(Rules.legal(s, _pw("tremor", HOME)) == "", "reuse: a second tremor this turn is legal (got %s)" % Rules.legal(s, _pw("tremor", HOME)))
+	Rules.apply(s, _pw("tremor", HOME))
+	check(s.energy == 0, "reuse: second tremor pays 2 (energy %d)" % s.energy)
+	check(s.used == ["tremor", "tremor"], "reuse: used holds tremor twice (got %s)" % [s.used])
+	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 4 and not s.towns[0].alive, "reuse: second tremor -2 more; at 0 the town leaves")
+
+	# costs 1, 2, 3 as uses grow; the raised cost refuses one short; other powers unaffected
+	var g: Game = _g3_game(_g4_three_towns())
+	check(g.act(_pw("tremor", Vector2i(1, 0))) and g.state.energy == 9, "reuse: tremor 1 pays 1")
+	check(g.act(_pw("tremor", Vector2i(-1, 0))) and g.state.energy == 7, "reuse: tremor 2 pays 2")
+	check(Rules.cost(g.state, "tremor") == 3, "cost: third tremor 3 (got %d)" % Rules.cost(g.state, "tremor"))
+	check(Rules.cost(g.state, "overgrow") == Rules.POWERS.overgrow.cost, "cost: tremor uses don't raise overgrow")
+	g.state.energy = 2
+	_g3_refused(g, _pw("tremor", Vector2i(0, 1)), "third tremor (cost 3) with 2 energy")
+	g.state.energy = 3
+	check(Rules.legal(g.state, _pw("tremor", Vector2i(0, 1))) == "", "third tremor legal with exactly 3 energy")
+	check(g.act(_pw("tremor", Vector2i(0, 1))) and g.state.energy == 0, "reuse: tremor 3 pays 3")
+	check(g.state.used == ["tremor", "tremor", "tremor"], "reuse: used holds tremor three times (got %s)" % [g.state.used])
+
+	# used clears at the next turn: the cost resets
+	var n := _g4_three_towns()
+	Rules.apply(n, _pw("tremor", Vector2i(1, 0)))
+	Rules.apply(n, _pw("tremor", Vector2i(-1, 0)))
+	check(Rules.cost(n, "tremor") == 3, "fixture: tremor at cost 3 before the resolve")
+	Rules.resolve_settlers(n)
+	check(n.turn == 2 and n.phase == GameState.Phase.GROWTH, "fixture: next turn")
+	check(n.used.is_empty() and Rules.cost(n, "tremor") == 1, "next turn: used cleared, tremor costs 1 again")
+	Rules.apply(n, _gather())
+	var e: int = n.energy
+	Rules.apply(n, _pw("tremor", Vector2i(0, 1)))
+	check(n.energy == e - 1, "next turn: the first tremor pays 1 (energy %d -> %d)" % [e, n.energy])
+
+
+## Roots (0, 0) FOREST; town 0 at (2, 0) (2 away) with farm (2, -1) (2 away) and farm (3, -1)
+## (3 away); town 1 at (-3, 0) (3 away); (-1, 0) MEADOW, 2 from town 1. Ready, energy 10.
+func _g4_range_map() -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(2, -1): MEADOW,
+		Vector2i(3, -1): MEADOW, Vector2i(-1, 0): MEADOW, Vector2i(-2, 0): MEADOW, Vector2i(-3, 0): MEADOW})
+	s.roots[Vector2i(0, 0)] = true
+	Rules.new_town(s, Vector2i(2, 0))
+	Rules.new_town(s, Vector2i(-3, 0))
+	_farm(s, Vector2i(2, -1), 0)
+	_farm(s, Vector2i(3, -1), 0)
+	_g3_ready(s)
+	return s
+
+
+# 3. power range
+func _g4_range() -> void:
+	var s := _g4_range_map()
+	for pair in [[Vector2i(2, 0), 2], [Vector2i(2, -1), 2], [Vector2i(3, -1), 3], [Vector2i(-3, 0), 3]]:
+		check(Hex.distance(Vector2i(0, 0), pair[0]) == pair[1], "fixture: %s is %d from the root" % pair)
+	check(Rules.legal(s, _pw("tremor", Vector2i(2, 0))) == "", "tremor legal on a town 2 from a root")
+	check(Rules.legal(s, _pw("overgrow", Vector2i(2, -1))) == "", "overgrow legal on a farm 2 from a root")
+	var why: String = Rules.legal(s, _pw("tremor", Vector2i(-3, 0)))
+	check("out of range" in why, "tremor on a town 3 from a root: out of range (got %s)" % why)
+	why = Rules.legal(s, _pw("overgrow", Vector2i(3, -1)))
+	check("out of range" in why, "overgrow on a farm 3 from a root: out of range (got %s)" % why)
+	check(not s.map.terrain.has(Vector2i(-2, 2)) and Hex.distance(Vector2i(0, 0), Vector2i(-2, 2)) == 2, "fixture: (-2, 2) is 2 away, off the map")
+	why = Rules.legal(s, _pw("tremor", Vector2i(-2, 2)))
+	check("out of range" in why, "a target off the map is out of range (got %s)" % why)
+	Rules.apply(s, _pw("tremor", Vector2i(2, 0)))
+	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 2 and s.towns[0].hit, "tremor 2 away hits the town")
+	var o := _g4_range_map()
+	o.roots[Vector2i(-1, 0)] = true
+	check(Rules.legal(o, _pw("tremor", Vector2i(-3, 0))) == "", "range counts from any root: town 1 is 2 from the root at (-1, 0)")
+
+
+## A row of `land` MEADOW hexes (q = 0 .. land - 1) with a root at (0, 0) FOREST, no towns, every wave in.
+func _g4_row(land: int) -> GameState:
+	var rows := {}
+	for q in land:
+		rows[Vector2i(q, 0)] = MEADOW
+	rows[Vector2i(0, 0)] = FOREST
+	var s := _tiny(rows)
+	s.roots[Vector2i(0, 0)] = true
+	s.phase = GameState.Phase.POWERS
+	return s
+
+
+# 4. the 20% scar loss, through the settlers phase, and lose beats win
+func _g4_scar_threshold() -> void:
+	# an overworked farm makes the 2nd scar: 2 of 10 land loses at step 6, 2 of 11 doesn't
+	for land in [10, 11]:
+		var s := _g4_row(land)
+		Rules.new_town(s, Vector2i(2, 0))
+		_farm(s, Vector2i(3, 0), 0)
+		s.worked[Vector2i(3, 0)] = 2
+		s.map.surface[Vector2i(7, 0)] = MapData.Surface.SCARRED
+		Rules.resolve_settlers(s)
+		var scars: int = s.map.surface.values().count(MapData.Surface.SCARRED)
+		check(scars == 2 and _scarred(s, Vector2i(3, 0)), "fixture: overwork makes the 2nd scar (land %d, scars %d)" % [land, scars])
+		if land == 10:
+			check(s.phase == GameState.Phase.OVER and s.result == GameState.Result.LOSE and s.reason != "", "resolve: 2 scars of 10 land (20%): lose")
+			check(s.turn == 1, "resolve: scar loss stops before the next turn")
+		else:
+			check(s.phase == GameState.Phase.GROWTH and s.result == GameState.Result.NONE and s.turn == 2, "resolve: 2 scars of 11 land (under 20%): the game goes on")
+
+	# lose beats win: no towns, waves done, a root; 1 scar of 10 wins, 2 of 10 lose
+	var w := _g4_row(10)
+	w.map.surface[Vector2i(9, 0)] = MapData.Surface.SCARRED
+	Rules.end_check(w, false)
+	check(w.phase == GameState.Phase.OVER and w.result == GameState.Result.WIN, "no towns, waves done, 1 scar of 10 land: win")
+	var l := _g4_row(10)
+	l.map.surface[Vector2i(9, 0)] = MapData.Surface.SCARRED
+	l.map.surface[Vector2i(8, 0)] = MapData.Surface.SCARRED
+	Rules.end_check(l, false)
+	check(l.phase == GameState.Phase.OVER and l.result == GameState.Result.LOSE, "no towns, waves done, 2 scars of 10 land: lose beats win")

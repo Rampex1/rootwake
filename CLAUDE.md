@@ -13,7 +13,7 @@ mechanics wholesale from any existing game.
 
 ## Commands
 - Run: `godot --path .` (or open `project.godot` in the Godot editor)
-- Tests: `godot --headless --path . --script res://tests/test_island.gd`, `.../tests/test_view.gd` and `.../tests/test_rules.gd` (exit 1 on failure; a script compile error hangs or exits 0 instead, so watch for SCRIPT ERROR and the final "N failure(s)" line)
+- Tests: `godot --headless --path . --script res://tests/test_island.gd`, `.../tests/test_view.gd`, `.../tests/test_rules.gd` and `.../tests/test_bots.gd` (bots play seeds 0-99; balance targets; ~1 min) (exit 1 on failure; a script compile error hangs or exits 0 instead, so watch for SCRIPT ERROR and the final "N failure(s)" line)
 - Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`
 - Perf check (fullscreens itself; click the game window when it opens; exits 1 over budget, 2 if the window wasn't drawn): `godot --path . --disable-vsync -- --perf=33` (30 fps target)
 - After adding/renaming files: `godot --headless --import`

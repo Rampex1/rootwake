@@ -141,7 +141,7 @@ func _play_turn(bot: String, g: Game) -> void:
 static func actions(s: GameState) -> Array:
 	var near := {}
 	for r in s.roots:
-		for c in _disc(r, Rules.RANGE):
+		for c in _disc(r, maxi(Rules.RANGE, Rules.SPREAD_REACH)):
 			near[c] = true
 	var hexes: Array = near.keys()
 	hexes.sort()
