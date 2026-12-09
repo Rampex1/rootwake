@@ -1,6 +1,6 @@
 extends Node3D
-## Debug markers for game mode: roots, each town's next action, telegraphed landings and, from the
-## preview, hexes about to scar. View only: reads a GameState, decides nothing.
+## Markers for game mode: roots, each town's next action, telegraphed landings, from the
+## preview the hexes about to scar, and rings on an armed card's targets. View only: decides nothing.
 
 const Hex = preload("res://scripts/hex.gd")
 const MapData = preload("res://scripts/map_data.gd")
@@ -12,18 +12,24 @@ const LABEL_LIFT := 0.7
 var _root_mesh := CylinderMesh.new()
 var _root_mat := StandardMaterial3D.new()
 var _line_mat := StandardMaterial3D.new()
+var _ring_mesh := TorusMesh.new()
+var _ring_mat := StandardMaterial3D.new()
 
 
 func _init() -> void:
 	_root_mesh.top_radius = 0.16
 	_root_mesh.bottom_radius = 0.16
 	_root_mesh.height = 0.04
-	for m in [_root_mat, _line_mat]:
+	_ring_mesh.inner_radius = 0.6
+	_ring_mesh.outer_radius = 0.68
+	_ring_mesh.rings = 32
+	for m in [_root_mat, _line_mat, _ring_mat]:
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.no_depth_test = true
 		m.render_priority = 1
 	_root_mat.albedo_color = Color("3fd65a")
 	_line_mat.albedo_color = Color("ffd34d")
+	_ring_mat.albedo_color = Color("ffe066")
 
 
 ## Redraws every marker from the live state and its preview (null hides the preview markers).
@@ -45,6 +51,16 @@ func show_state(s: GameState, preview: GameState, terrain) -> void:
 		for c in preview.map.surface:
 			if preview.map.surface[c] == MapData.Surface.SCARRED and s.map.surface[c] != MapData.Surface.SCARRED:
 				_label(terrain, c, "scar", Color("ff5a4d"), LABEL_LIFT, true)
+
+
+## Adds a ring on each hex an armed card can target (show_state clears them).
+func show_targets(hexes: Array[Vector2i], terrain) -> void:
+	for c in hexes:
+		var mi := MeshInstance3D.new()
+		mi.mesh = _ring_mesh
+		mi.material_override = _ring_mat
+		mi.position = _ground(terrain, c, LIFT)
+		add_child(mi)
 
 
 func clear() -> void:

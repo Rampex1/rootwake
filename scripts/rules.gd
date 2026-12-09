@@ -363,6 +363,18 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	return "unknown power"
 
 
+## Every hex `a` (an action without a target) could legally target now, sorted.
+static func targets(s: GameState, a: Dictionary) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var t := a.duplicate()
+	for c in s.map.terrain:  # ponytail: scans the whole map; per-root discs if it shows up in a profile
+		t.target = c
+		if legal(s, t) == "":
+			out.append(c)
+	out.sort()
+	return out
+
+
 ## Takes a legal action.
 static func apply(s: GameState, a: Dictionary) -> void:
 	var why := legal(s, a)

@@ -1,0 +1,373 @@
+extends CanvasLayer
+## Game-mode HUD: a hand of illustrated cards (growth options and powers), the status panel,
+## the event log, and Undo / End turn. View only: reads a Game, emits what the player clicked.
+## Card art: art/cards/*.svg baked to assets/cards/*.png (tools/bake_cards.sh); the text is drawn here.
+
+const Rules = preload("res://scripts/rules.gd")
+const GameState = preload("res://scripts/game_state.gd")
+
+signal played(id: String)
+signal end_turn
+signal undo
+
+const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
+const GROWTH := ["gather", "awaken", "spread"]
+const FACE := Vector2(300, 420)  # card face size (frame.png at 1x)
+const HAND_SCALE := 0.4
+const ART := Rect2(26, 58, 248, 192)  # the frame's art window
+const LIFT := 18.0  # hovered / armed card rises this much
+const ZOOM_LEFT := 324.0  # the enlarged card stays right of the status panel
+const FLAVOR := {
+	"gather": "“Every leaf remembers the light.”",
+	"awaken": "“The old wood opens its eyes.”",
+	"spread": "“Where one root drinks, another follows.”",
+	"tremor": "“The island turns over in its sleep.”",
+	"overgrow": "“Fences are only suggestions.”",
+	"mist": "“They woke, and the world was gone.”",
+	"flood": "“The river remembers its old bed.”",
+}
+
+var cards := {}  # id -> Button (a card face, scaled into the hand)
+var end_button := Button.new()
+var undo_button := Button.new()
+
+var _serif := SystemFont.new()
+var _serif_bold := SystemFont.new()
+var _serif_italic := SystemFont.new()
+var _hand := HBoxContainer.new()
+var _zoom := Control.new()  # the enlarged card shown on hover
+var _zoom_note := Label.new()
+var _status := RichTextLabel.new()
+var _log := RichTextLabel.new()
+var _banner := Label.new()
+var _state: GameState
+var _armed := ""
+var _hovered := ""
+
+
+func _init() -> void:
+	for f in [_serif, _serif_bold, _serif_italic]:
+		f.font_names = PackedStringArray(["Georgia", "Times New Roman", "serif"])
+	_serif_bold.font_weight = 700
+	_serif_italic.font_italic = true
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE  # clicks on empty space reach the board
+	add_child(root)
+
+	_hand.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_KEEP_SIZE)
+	_hand.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_hand.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_hand.offset_bottom = -12
+	_hand.add_theme_constant_override("separation", 8)
+	_hand.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_hand)
+	for id in IDS:
+		if id == "tremor":  # a gap between growth and powers
+			var gap := Control.new()
+			gap.custom_minimum_size = Vector2(14, 0)
+			gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_hand.add_child(gap)
+		var slot := Control.new()  # containers lay out by size, so the scaled card sits in a slot
+		slot.custom_minimum_size = FACE * HAND_SCALE
+		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_hand.add_child(slot)
+		var b := Button.new()
+		b.flat = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.size = FACE
+		b.scale = Vector2.ONE * HAND_SCALE
+		for st in ["normal", "hover", "pressed", "disabled", "focus", "hover_pressed"]:
+			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		_build_face(b, id)
+		b.pressed.connect(func(): played.emit(id))
+		b.mouse_entered.connect(func(): hover(id))
+		b.mouse_exited.connect(func(): hover(""))
+		slot.add_child(b)
+		cards[id] = b
+
+	_zoom.size = FACE
+	_zoom.visible = false
+	_zoom.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_zoom_note.position = Vector2(0, -30)
+	_zoom_note.size.x = FACE.x
+	_zoom_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_zoom_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_zoom_note.add_theme_font_size_override("font_size", 14)
+	_zoom_note.add_theme_constant_override("outline_size", 6)
+	_zoom_note.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_zoom.add_child(_zoom_note)
+
+	var status := _panel(root)
+	status.position = Vector2(12, 12)
+	_status.bbcode_enabled = true
+	_status.fit_content = true
+	_status.custom_minimum_size.x = 276
+	_status.add_theme_font_size_override("normal_font_size", 14)
+	_status.add_theme_font_size_override("bold_font_size", 14)
+	status.add_child(_status)
+
+	var events := _panel(root)
+	events.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	events.offset_left = -312
+	events.offset_right = -12
+	events.offset_top = 12
+	_log.bbcode_enabled = true
+	_log.fit_content = true
+	_log.custom_minimum_size.x = 276
+	_log.add_theme_font_size_override("normal_font_size", 13)
+	events.add_child(_log)
+
+	var buttons := VBoxContainer.new()
+	buttons.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_KEEP_SIZE)
+	buttons.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	buttons.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	buttons.offset_right = -16
+	buttons.offset_bottom = -16
+	buttons.add_theme_constant_override("separation", 8)
+	root.add_child(buttons)
+	undo_button.text = "↶  Undo"
+	end_button.text = "End turn  ⏎"
+	for pair in [[undo_button, Color(0.09, 0.12, 0.1, 0.93), Color("f3efe2")], [end_button, Color("c8892f"), Color("1d1608")]]:
+		var bt: Button = pair[0]
+		bt.custom_minimum_size = Vector2(168, 44)
+		bt.focus_mode = Control.FOCUS_NONE
+		bt.add_theme_font_override("font", _serif_bold)
+		bt.add_theme_font_size_override("font_size", 16)
+		for st in ["normal", "hover", "pressed", "disabled"]:
+			var sb := StyleBoxFlat.new()
+			sb.bg_color = pair[1].lightened(0.12) if st == "hover" else pair[1]
+			if st == "disabled":
+				sb.bg_color = Color(0.2, 0.2, 0.2, 0.7)
+			sb.set_corner_radius_all(9)
+			sb.border_color = Color(1, 1, 1, 0.18)
+			sb.set_border_width_all(1)
+			bt.add_theme_stylebox_override(st, sb)
+		for c in ["font_color", "font_hover_color", "font_pressed_color"]:
+			bt.add_theme_color_override(c, pair[2])
+		bt.add_theme_color_override("font_disabled_color", Color(1, 1, 1, 0.35))
+		buttons.add_child(bt)
+	undo_button.pressed.connect(func(): undo.emit())
+	end_button.pressed.connect(func(): end_turn.emit())
+
+	_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_KEEP_SIZE)
+	_banner.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_banner.offset_top = 16
+	_banner.add_theme_font_size_override("font_size", 16)
+	_banner.add_theme_color_override("font_color", Color("ffe066"))
+	_banner.add_theme_constant_override("outline_size", 6)
+	_banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_banner.visible = false
+	root.add_child(_banner)
+	root.add_child(_zoom)  # last: drawn over the panels
+
+
+## What card `id` says and whether it can be played now (and if not, why). Pure.
+static func card(s: GameState, id: String) -> Dictionary:
+	var c := {"title": id.capitalize(), "cost": -1, "flavor": FLAVOR[id], "usable": false, "reason": ""}
+	var reach := "%d of a root" % Rules.RANGE
+	match id:
+		"gather":
+			c.type = "GROWTH"
+			c.text = "Gain [b]%d energy[/b]." % Rules.GATHER_ENERGY
+		"awaken":
+			c.type = "GROWTH"
+			var next: String = s.draft[0].capitalize() if not s.draft.is_empty() else "none left"
+			c.text = "Learn your next power: [b]%s[/b]. Gain [b]%d energy[/b]." % [next, Rules.AWAKEN_ENERGY]
+		"spread":
+			c.type = "GROWTH · REACH %d" % Rules.SPREAD_REACH
+			c.text = "Grow a root in untouched forest, meadow or hills within [b]%d[/b] of a root." % Rules.SPREAD_REACH
+		"tremor":
+			c.type = "POWER · A TOWN · RANGE %d" % Rules.RANGE
+			c.text = "The town loses [b]%d resolve[/b]. At 0 it leaves; its land falls to ruin." % Rules.TREMOR_DAMAGE
+		"overgrow":
+			c.type = "POWER · WORKED LAND · RANGE %d" % Rules.RANGE
+			c.text = "Cleared, farmed or scarred land grows wild. Its town loses [b]%d resolve[/b]." % Rules.OVERGROW_DAMAGE
+		"mist":
+			c.type = "POWER · A TOWN · RANGE %d" % Rules.RANGE
+			c.text = "A town about to act does [b]nothing[/b] this turn."
+		"flood":
+			c.type = "POWER · BY A RIVER · RANGE %d" % Rules.RANGE
+			c.text = "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]%d resolve[/b]." % Rules.FLOOD_DAMAGE
+	var a := action(id)
+	if id in GROWTH:
+		c.reason = Rules.legal(s, a)
+		if id == "spread" and s.phase == GameState.Phase.GROWTH:  # legal wants a target; ask for any
+			c.reason = "" if not Rules.targets(s, a).is_empty() else "no untouched land within %d of a root" % Rules.SPREAD_REACH
+	else:
+		c.cost = Rules.cost(s, id)
+		a.target = Vector2i(1 << 20, 0)  # off the map: legal gives every refusal that comes before the target
+		c.reason = Rules.legal(s, a)
+		if c.reason == "target a hex on the map":
+			c.reason = "" if not Rules.targets(s, action(id)).is_empty() else "no target within %s" % reach
+	c.usable = c.reason == ""
+	return c
+
+
+## The action card `id` plays, without its target.
+static func action(id: String) -> Dictionary:
+	return {"type": "growth", "option": id} if id in GROWTH else {"type": "power", "id": id}
+
+
+## Redraws everything from the game.
+func show_game(g) -> void:
+	_state = g.state
+	var s: GameState = g.state
+	for id in IDS:
+		var c := card(s, id)
+		var b: Button = cards[id]
+		b.disabled = not c.usable
+		_fill(b, c)
+		b.modulate = Color.WHITE if c.usable else Color(0.5, 0.5, 0.5, 0.85)
+	_lift()
+	end_button.disabled = s.phase != GameState.Phase.POWERS
+	undo_button.disabled = g.log.is_empty()
+	_status.text = _status_text(g)
+	var ev: Array = s.events.slice(-8)
+	_log.text = "[color=#a9a391]EVENTS[/color]\n" + ("\n".join(ev) if not ev.is_empty() else "[i]nothing yet[/i]")
+	if _hovered != "":
+		hover(_hovered)
+
+
+## Marks card `id` as waiting for a target ("" for none).
+func set_armed(id: String) -> void:
+	_armed = id
+	_banner.visible = id != ""
+	if id != "":
+		_banner.text = "%s: click a highlighted hex    Esc / right-click cancels" % id.capitalize()
+	_lift()
+
+
+func hover(id: String) -> void:
+	_hovered = id
+	_lift()
+	_zoom.visible = id != "" and _state != null
+	if not _zoom.visible:
+		return
+	if _zoom.get_child_count() == 1:  # built on first use
+		_build_face(_zoom, "")
+		_zoom.move_child(_zoom_note, -1)
+	var c := card(_state, id)
+	(_zoom.get_node("Art") as TextureRect).texture = load("res://assets/cards/%s.png" % id)
+	_fill(_zoom, c)
+	if c.usable:
+		_zoom_note.text = "Click to play" if id in ["gather", "awaken"] else "Click, then click a highlighted hex"
+		_zoom_note.add_theme_color_override("font_color", Color("cfe8b0"))
+	else:
+		_zoom_note.text = "Can't play: " + c.reason
+		_zoom_note.add_theme_color_override("font_color", Color("ff9a8a"))
+	var b: Button = cards[id]
+	var vp := b.get_viewport_rect().size if b.is_inside_tree() else Vector2(1600, 900)
+	var x := b.get_global_rect().get_center().x - FACE.x / 2.0
+	_zoom.position = Vector2(clampf(x, ZOOM_LEFT, vp.x - FACE.x - 8), vp.y - FACE.y * HAND_SCALE - FACE.y - 40)
+
+
+func _lift() -> void:
+	for k in cards:
+		cards[k].position.y = -LIFT if k == _hovered or k == _armed else 0.0
+
+
+## The card face's children, at FACE size: art, frame, title, cost gem, type line, rules, flavor.
+func _build_face(parent: Control, id: String) -> void:
+	var art := TextureRect.new()
+	art.name = "Art"
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE  # before size: otherwise the texture's size is the minimum
+	art.stretch_mode = TextureRect.STRETCH_SCALE
+	art.position = ART.position
+	art.size = ART.size
+	if id != "":
+		art.texture = load("res://assets/cards/%s.png" % id)
+	parent.add_child(art)
+	var frame := TextureRect.new()
+	frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	frame.stretch_mode = TextureRect.STRETCH_SCALE
+	frame.texture = load("res://assets/cards/frame.png")
+	frame.size = FACE
+	parent.add_child(frame)
+	_label(parent, "Title", Rect2(44, 24, 200, 28), _serif_bold, 20, Color("f6e7c1"))
+	var gem := _label(parent, "Gem", Rect2(247, 23, 30, 30), _serif_bold, 21, Color("2a1606"))
+	gem.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var ty := _label(parent, "Type", Rect2(26, 256, 248, 22), _serif, 10, Color("e8cf96"))
+	ty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var text := RichTextLabel.new()
+	text.name = "Text"
+	text.bbcode_enabled = true
+	text.scroll_active = false
+	text.position = Vector2(38, 292)
+	text.size = Vector2(226, 70)
+	text.add_theme_font_override("normal_font", _serif)
+	text.add_theme_font_override("bold_font", _serif_bold)
+	text.add_theme_font_size_override("normal_font_size", 14)
+	text.add_theme_font_size_override("bold_font_size", 14)
+	text.add_theme_color_override("default_color", Color("2e2216"))
+	parent.add_child(text)
+	var fl := _label(parent, "Flavor", Rect2(38, 362, 226, 30), _serif_italic, 11, Color("6a5636"))
+	fl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	for n in parent.get_children():
+		if n is Control:
+			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _label(parent: Control, n: String, r: Rect2, font: Font, px: int, col: Color) -> Label:
+	var l := Label.new()
+	l.name = n
+	l.position = r.position
+	l.size = r.size
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.add_theme_font_override("font", font)
+	l.add_theme_font_size_override("font_size", px)
+	l.add_theme_color_override("font_color", col)
+	parent.add_child(l)
+	return l
+
+
+func _fill(face: Control, c: Dictionary) -> void:
+	(face.get_node("Title") as Label).text = c.title
+	(face.get_node("Gem") as Label).text = str(c.cost) if c.cost >= 0 else "✦"
+	(face.get_node("Type") as Label).text = c.type
+	(face.get_node("Text") as RichTextLabel).text = c.text
+	(face.get_node("Flavor") as Label).text = c.flavor
+
+
+func _panel(root: Control) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.custom_minimum_size.x = 300
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.086, 0.118, 0.102, 0.9)
+	sb.border_color = Color(1, 1, 1, 0.12)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(10)
+	sb.set_content_margin_all(12)
+	p.add_theme_stylebox_override("panel", sb)
+	root.add_child(p)
+	return p
+
+
+func _status_text(g) -> String:
+	var s: GameState = g.state
+	var over := s.phase == GameState.Phase.OVER
+	var phase: String = GameState.Phase.keys()[s.phase]
+	var out := "[color=#b9d7a8]SEED %d[/color]\n[font_size=24][b]Turn %d[/b][/font_size] of %d   [color=#9fd38a]%s[/color]\n" % [s.seed, s.turn, Rules.LAST_TURN, phase]
+	var next := "" if over else "  [color=#9fd38a]+%d next turn[/color]" % (g.preview().energy - s.energy)
+	out += "Energy [b]%d[/b]%s\n" % [s.energy, next]
+	var sl := Rules.scar_land(s)
+	var limit := Rules.scar_limit(sl.y)
+	out += "Roots [b]%d[/b]    Scars [b]%d[/b] [color=#a9a391]of %d to lose[/color]\n" % [s.roots.size(), sl.x, limit]
+	out += "[color=#a9a391]TOWNS[/color]\n"
+	if s.towns.is_empty():
+		out += "[i]none yet[/i]\n"
+	for t in s.towns:
+		if not t.alive:
+			out += "Town %d  [color=#a9a391]left[/color]\n" % t.id
+			continue
+		var pips := "[color=#e6c45a]%s[/color][color=#555]%s[/color]" % ["■".repeat(t.resolve), "■".repeat(Rules.MAX_RESOLVE - t.resolve)]
+		out += "Town %d  %s  [color=#f0cf5a]%s next[/color]\n" % [t.id, pips, t.intent.kind]
+	for l in s.landings:
+		out += "[color=#ffb066]⚑ Settlers land at %s after this turn[/color]\n" % [l.hex]
+	if over:
+		out += "\n[b]GAME OVER: %s[/b] (%s)\n" % [GameState.Result.keys()[s.result], s.reason]
+	if g.refusal != "":
+		out += "\n[color=#ff9a8a]%s[/color]\n" % g.refusal
+	out += "\n[color=#7d7868][font_size=12]WASD / right-drag pan · wheel zoom · Q/E rotate · N new game[/font_size][/color]"
+	return out

@@ -14,8 +14,8 @@ mechanics wholesale from any existing game.
 ## Commands
 - Run: `godot --path .` (or open `project.godot` in the Godot editor)
 - Tests: `godot --headless --path . --script res://tests/test_island.gd`, `.../tests/test_view.gd`, `.../tests/test_rules.gd` and `.../tests/test_bots.gd` (bots play seeds 0-99; balance targets; ~1 min) (exit 1 on failure; a script compile error hangs or exits 0 instead, so watch for SCRIPT ERROR and the final "N failure(s)" line)
-- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`; add `--game=SEED [--auto=N]` to capture game mode after N turns of Gather + End turn
-- Play (debug): run, press N for a game on the current island. 1/2/3 Gather/Awaken/Spread, 4-7 Tremor/Overgrow/Mist/Flood on the selected hex, Backspace undo, Enter end turn, F9 +5 energy, R new seed
+- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`; add `--game=SEED [--auto=N]` to capture game mode after N turns of Gather + End turn, then `--arm=ID` (repeatable: `--arm=gather --arm=tremor`) and `--hover=ID` for the card HUD
+- Play: run, press N for a game on the current island. Click a card (hover it to read it): Gather/Awaken play at once; Spread and the powers then want a highlighted hex (Esc / right-click cancels). Keys 1-7 = the cards, Backspace undo, Enter end turn, F9 +5 energy (debug), R new seed
 - Perf check (fullscreens itself; click the game window when it opens; exits 1 over budget, 2 if the window wasn't drawn): `godot --path . --disable-vsync -- --perf=33` (30 fps target)
 - After adding/renaming files: `godot --headless --import`
 
@@ -26,7 +26,9 @@ mechanics wholesale from any existing game.
 - `scripts/game_state.gd`: a game (roots, energy, towns, landings, map); `clone`, `copy_from` (keeps the map object), `digest`. Pure data.
 - `scripts/rules.gd`: the rules as static functions over a GameState; rolls derived from (seed, turn, purpose, id). Design: `research/design/rules-engine.md` (local).
 - `scripts/game.gd`: a game session: `act` / `undo` (within the turn) / `end_turn` / cached `preview`; `changed` = hexes to `board.refresh` after each call. Pure.
-- `scripts/marker_view.gd`: game-mode debug markers (roots, next actions, landings, preview scars). View only.
+- `scripts/marker_view.gd`: game-mode markers (roots, next actions, landings, preview scars, target rings). View only.
+- `scripts/hud.gd`: game-mode HUD: card hand (hover enlarges), status panel, event log, Undo / End turn; `card(s, id)` is pure and tested. View only.
+- `art/cards/*.svg` → `assets/cards/*.png`: card art and frame, written by `tools/draw_cards.py`, baked by `tools/bake_cards.sh` (headless Chrome; rerun both after editing, then `--import`)
 - `scripts/settlements.gd`: demo village, farms, lumber camp, construction site, ruin (`MapData.set_improvement` checks the terrain and sets the ground). Pure data.
 - `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.
