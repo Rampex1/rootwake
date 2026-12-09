@@ -542,6 +542,7 @@ func _init() -> void:
 	_test_g3()
 	_test_g4()
 	_test_g5()
+	_test_action_bar()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2492,3 +2493,187 @@ func _g5_review() -> void:
 	for land in [9, 10, 11, 101]:
 		var lim := Rules.scar_limit(land)
 		check(Rules.SCAR_LOSE_PER * lim >= land and Rules.SCAR_LOSE_PER * (lim - 1) < land, "scar_limit(%d) is the first losing count" % land)
+
+
+# --- Action bar: Rules.targets(s, action) = every map hex c with legal(s, action + {target: c}) == "", sorted ---
+
+func _test_action_bar() -> void:
+	_ab_type()
+	_ab_real_maps()
+	_ab_real_games()
+	_ab_town_map()
+	_ab_phases()
+	_ab_energy()
+	_ab_owned()
+	_ab_pure()
+
+
+## Rules as a plain Script, so calls by name compile.
+func _ab_rules() -> Script:
+	return Rules
+
+
+func _ab_has_targets() -> bool:
+	return _ab_rules().get_script_method_list().any(func(m): return m.name == "targets")
+
+
+## Rules.targets, called by name so this file compiles before it exists (_ab_type reports that).
+func _targets(s: GameState, a: Dictionary) -> Array:
+	if not _ab_has_targets():
+		return [G5_NONE]
+	return _ab_rules().call("targets", s, a)
+
+
+## The spec by brute force: every map hex the action is legal on, sorted.
+func _ab_brute(s: GameState, a: Dictionary) -> Array:
+	var out := []
+	for c in s.map.terrain:
+		var b := a.duplicate()
+		b["target"] = c
+		if Rules.legal(s, b) == "":
+			out.append(c)
+	out.sort()
+	return out
+
+
+## targets equals the brute-force scan and is sorted; returns it.
+func _ab_match(s: GameState, a: Dictionary, label: String) -> Array:
+	var got := _targets(s, a)
+	var want := _ab_brute(s, a)
+	check(_g5_eq(got, want), "%s: targets = brute-force legal scan (want %s, got %s)" % [label, want, got])
+	check(_g5_sorted(got), "%s: targets sorted by (q, r)" % label)
+	return got
+
+
+func _ab_pa(id: String) -> Dictionary:
+	return {"type": "power", "id": id}
+
+
+func _ab_spread() -> Dictionary:
+	return {"type": "growth", "option": "spread"}
+
+
+# 0. the function exists and returns Array[Vector2i]
+func _ab_type() -> void:
+	check(_ab_has_targets(), "Rules.targets exists")
+	if not _ab_has_targets():
+		return
+	var v: Variant = _ab_rules().call("targets", Rules.new_game(7), _ab_spread())
+	check(v is Array and (v as Array).get_typed_builtin() == TYPE_VECTOR2I, "Rules.targets returns an Array[Vector2i]")
+
+
+# 1. real games: spread in GROWTH, every power in POWERS (all owned, plenty of energy) match the scan
+func _ab_real_maps() -> void:
+	for sd in [0, 7, 42]:
+		var g: Game = Game.new()
+		g.start(sd)
+		var s: GameState = g.state
+		var sp := _ab_match(s, _ab_spread(), "seed %d GROWTH spread" % sd)
+		check(not sp.is_empty(), "seed %d: spread has targets at game start" % sd)
+		for id in Rules.POWERS:
+			check(_targets(s, _ab_pa(id)).is_empty(), "seed %d GROWTH: %s has no targets" % [sd, id])
+		check(g.act(_gather()), "fixture: gather (seed %d)" % sd)
+		s.powers.assign(ALL_POWERS)
+		s.energy = 20
+		check(_targets(s, _ab_spread()).is_empty(), "seed %d POWERS: spread has no targets" % sd)
+		for id in Rules.POWERS:
+			_ab_match(s, _ab_pa(id), "seed %d POWERS %s" % [sd, id])
+
+
+# 2. real games over several turns (Gather + End turn): every power matches the scan each turn, and
+# tremor and overgrow have targets at some point
+func _ab_real_games() -> void:
+	var found := {}
+	for sd in 10:
+		var g: Game = Game.new()
+		g.start(sd)
+		for _t in Rules.LAST_TURN:
+			if g.state.phase == GameState.Phase.OVER or not g.act(_gather()):
+				break
+			g.state.powers.assign(ALL_POWERS)
+			g.state.energy = 20
+			for id in Rules.POWERS:
+				if not _ab_match(g.state, _ab_pa(id), "seed %d turn %d %s" % [sd, g.state.turn, id]).is_empty():
+					found[id] = true
+			g.end_turn()
+	check(found.has("tremor"), "tremor has targets on some real game turn (seeds 0-9)")
+	check(found.has("overgrow"), "overgrow has targets on some real game turn (seeds 0-9)")
+
+
+# 3. the town map: exact targets
+func _ab_town_map() -> void:
+	var s := _g3_town_map()
+	check(_g5_eq(_ab_match(s, _ab_pa("tremor"), "town map tremor"), [HOME]), "town map: tremor targets the town in range only")
+	check(_g5_eq(_ab_match(s, _ab_pa("mist"), "town map mist"), [HOME]), "town map: mist targets the acting town in range only")
+	check(_g5_eq(_ab_match(s, _ab_pa("overgrow"), "town map overgrow"), [Vector2i(-1, 0), Vector2i(0, 1)]),
+		"town map: overgrow targets the camp and farm in range")
+	check(_ab_match(s, _ab_pa("flood"), "town map flood").is_empty(), "town map: no rivers, no flood targets")
+
+
+# 4. phases
+func _ab_phases() -> void:
+	var s := _g3_town_map()
+	check(_targets(s, _ab_spread()).is_empty(), "POWERS: spread has no targets")
+	s.phase = GameState.Phase.GROWTH
+	for id in Rules.POWERS:
+		check(_targets(s, _ab_pa(id)).is_empty(), "GROWTH: %s has no targets" % id)
+	_ab_match(s, _ab_spread(), "town map GROWTH spread")
+	s.phase = GameState.Phase.OVER
+	check(_targets(s, _ab_spread()).is_empty(), "OVER: spread has no targets")
+	for id in Rules.POWERS:
+		check(_targets(s, _ab_pa(id)).is_empty(), "OVER: %s has no targets" % id)
+	var g: Game = Game.new()
+	g.start(7)
+	g.state.phase = GameState.Phase.OVER
+	check(_targets(g.state, _ab_spread()).is_empty(), "OVER (real game): spread has no targets")
+
+
+# 5. energy and reuse cost
+func _ab_energy() -> void:
+	var s := _g3_town_map()
+	for id in ["tremor", "overgrow"]:
+		var base: int = Rules.POWERS[id].cost
+		s.used.clear()
+		s.energy = base - 1
+		check(_targets(s, _ab_pa(id)).is_empty(), "%s: energy below cost -> no targets" % id)
+		s.energy = base
+		check(not _ab_match(s, _ab_pa(id), "%s at energy = cost" % id).is_empty(), "%s: energy = cost -> targets" % id)
+		s.used.append(id)
+		check(_targets(s, _ab_pa(id)).is_empty(), "%s: used once, energy = base cost -> no targets (reuse costs more)" % id)
+		s.energy = base + Rules.REUSE_COST
+		check(not _ab_match(s, _ab_pa(id), "%s used once at energy = reuse cost" % id).is_empty(), "%s: used once, energy = base + REUSE_COST -> targets" % id)
+	s.used.clear()
+	s.energy = 0
+	for id in Rules.POWERS:
+		check(_targets(s, _ab_pa(id)).is_empty(), "energy 0: %s has no targets" % id)
+
+
+# 6. powers not awakened
+func _ab_owned() -> void:
+	var s := _g3_town_map()
+	s.powers.assign(["tremor"])
+	check(_targets(s, _ab_pa("mist")).is_empty(), "mist not owned -> no targets (it would have one)")
+	check(_targets(s, _ab_pa("overgrow")).is_empty(), "overgrow not owned -> no targets (it would have two)")
+	check(_g5_eq(_targets(s, _ab_pa("tremor")), [HOME]), "the owned power still has its targets")
+	var g: Game = Game.new()
+	g.start(7)
+	check(g.act(_gather()), "fixture: gather")
+	g.state.energy = 20
+	check(not "flood" in g.state.powers, "fixture: flood not owned at game start")
+	check(_targets(g.state, _ab_pa("flood")).is_empty(), "flood at game start -> no targets")
+
+
+# 7. targets changes neither the state nor the action
+func _ab_pure() -> void:
+	var s := _g3_town_map()
+	var cases := [[GameState.Phase.POWERS, _ab_pa("tremor")], [GameState.Phase.POWERS, _ab_pa("overgrow")],
+		[GameState.Phase.POWERS, _ab_spread()], [GameState.Phase.GROWTH, _ab_spread()], [GameState.Phase.GROWTH, _ab_pa("mist")]]
+	for cs in cases:
+		s.phase = cs[0]
+		var a: Dictionary = cs[1]
+		var a0 := a.duplicate(true)
+		var d: int = s.digest()
+		var snap := _snap(s)
+		_targets(s, a)
+		check(s.digest() == d and _snap(s) == snap, "targets leaves the state unchanged (%s)" % [a0])
+		check(a == a0 and not a.has("target"), "targets leaves the action unchanged, no target added (%s)" % [a0])

@@ -219,6 +219,7 @@ func _init() -> void:
 	check(slot_bad == 0, "%d footprint corners off their hex, at the shoreline or by a river" % slot_bad)
 
 	_test_g5(board)
+	_test_action_bar()
 
 	board.free()
 	print("view tests: %d failure(s)" % fails)
@@ -408,3 +409,242 @@ func _g5_ruined_camp() -> void:
 	check(complete_both >= 1, "a COMPLETE lumber camp shows stumps and lumber (%d hexes)" % complete_both)
 	check(ruined_stumps >= 1, "a RUINED lumber camp shows stumps (%d hexes)" % ruined_stumps)
 	check(ruined_lumber == 0, "a RUINED lumber camp shows no lumber (%d lumber props)" % ruined_lumber)
+
+
+# --- Action bar: Hud.card (pure card model) and the Hud view (cards, End turn, Undo, signals) ---
+
+const HUD_PATH := "res://scripts/hud.gd"
+const AB_IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
+const AB_GROWTH := ["gather", "awaken", "spread"]
+const AB_POWERS := ["tremor", "overgrow", "mist", "flood"]
+
+
+## scripts/hud.gd, loaded by path so this file compiles before it exists (null if missing).
+func _ab_hud() -> Variant:
+	return load(HUD_PATH) if ResourceLoader.exists(HUD_PATH) else null
+
+
+func _test_action_bar() -> void:
+	var H: Variant = _ab_hud()
+	check(H != null, "scripts/hud.gd exists")
+	if H == null:
+		return
+	check(H.IDS == AB_IDS, "Hud.IDS is the card order (got %s)" % [H.IDS])
+	_ab_cards_growth(H)
+	_ab_cards_powers(H)
+	_ab_cards_refusals(H)
+	_ab_cards_over(H)
+	_ab_cards_text(H)
+	_ab_view(H)
+
+
+## The spec of Rules.targets by brute force (keeps these checks independent of it).
+func _ab_has_targets(s: GameState, a: Dictionary) -> bool:
+	for c in s.map.terrain:
+		var b := a.duplicate()
+		b["target"] = c
+		if Rules.legal(s, b) == "":
+			return true
+	return false
+
+
+func _ab_card(H: Variant, s: GameState, id: String) -> Dictionary:
+	var c: Dictionary = H.card(s, id)
+	for k in ["title", "cost", "type", "text", "flavor", "usable", "reason"]:
+		check(c.has(k), "card %s has key %s" % [id, k])
+	check(c.get("title") is String and c.get("type") is String and c.get("text") is String and c.get("flavor") is String \
+		and c.get("reason") is String, "card %s: title, type, text, flavor, reason are Strings" % id)
+	check(c.get("cost") is int and c.get("usable") is bool, "card %s: cost is an int, usable a bool" % id)
+	check(c.get("title") == id.capitalize(), "card %s: title %s" % [id, c.get("title")])
+	check(c.get("cost") == (Rules.cost(s, id) if id in AB_POWERS else -1), "card %s: cost %s" % [id, c.get("cost")])
+	check((c.get("reason") == "") == (c.get("usable") == true), "card %s: reason is empty iff usable (reason '%s')" % [id, c.get("reason")])
+	return c
+
+
+# 1. a fresh game, GROWTH: growth cards usable, powers refused with the phase reason
+func _ab_cards_growth(H: Variant) -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	var s := g.state
+	for id in ["gather", "awaken"]:
+		var c := _ab_card(H, s, id)
+		check(c.usable and c.reason == "", "GROWTH: %s usable, no reason" % id)
+	check(_ab_has_targets(s, {"type": "growth", "option": "spread"}), "fixture: spread has targets at game start")
+	var sp := _ab_card(H, s, "spread")
+	check(sp.usable and sp.reason == "", "GROWTH: spread usable (it has targets), no reason")
+	for id in AB_POWERS:
+		var c := _ab_card(H, s, id)
+		check(not c.usable and c.reason == "choose growth first", "GROWTH: %s refused 'choose growth first' (got '%s')" % [id, c.reason])
+	var d := s.digest()
+	for id in AB_IDS:
+		H.card(s, id)
+	check(s.digest() == d, "Hud.card leaves the state unchanged")
+
+
+# 2. after Gather, POWERS: growth cards refused with the phase reason; tremor usable iff it has targets
+func _ab_cards_powers(H: Variant) -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
+	var s := g.state
+	for id in AB_GROWTH:
+		var c := _ab_card(H, s, id)
+		check(not c.usable and c.reason == "growth is already chosen this turn", "POWERS: %s refused with the phase reason (got '%s')" % [id, c.reason])
+	for id in ["tremor", "overgrow"]:
+		var c := _ab_card(H, s, id)
+		check(c.usable == _ab_has_targets(s, {"type": "power", "id": id}), "POWERS: %s usable iff it has targets" % id)
+		if not c.usable:
+			check(c.reason != "", "POWERS: %s without targets gives a reason" % id)
+	for id in ["mist", "flood"]:
+		var c := _ab_card(H, s, id)
+		check(not c.usable and "not awakened" in c.reason, "POWERS: %s refused as not awakened (got '%s')" % [id, c.reason])
+	# a town in range of a root: tremor usable; an idle town: mist owned but without targets
+	var x: Variant = null
+	var keys: Array = s.map.terrain.keys()
+	keys.sort()
+	for c in keys:
+		if s.map.terrain[c] == T.MEADOW and not s.roots.has(c) and s.roots.keys().any(func(r): return Hex.distance(r, c) <= Rules.RANGE):
+			x = c
+			break
+	check(x != null, "fixture: a meadow in range of a root (seed 7)")
+	if x == null:
+		return
+	var t: Dictionary = Rules.new_town(s, x)
+	s.powers.append("mist")
+	var tr := _ab_card(H, s, "tremor")
+	check(tr.usable and tr.reason == "", "a town in range: tremor usable (reason '%s')" % tr.reason)
+	t.intent = {"kind": Rules.IDLE, "target": null}
+	var mi := _ab_card(H, s, "mist")
+	check(not mi.usable and mi.reason != "", "mist owned, energy enough, no acting town: unusable with a reason")
+	t.intent = {"kind": Rules.FARM, "target": x}
+	check(_ab_card(H, s, "mist").usable, "mist on a town about to act: usable")
+	# reuse raises the cost shown
+	s.used.append("tremor")
+	var re := _ab_card(H, s, "tremor")
+	check(re.cost == Rules.POWERS["tremor"].cost + Rules.REUSE_COST, "tremor used once: cost %d (got %s)" % [Rules.POWERS["tremor"].cost + Rules.REUSE_COST, re.cost])
+	# not enough energy
+	s.energy = 0
+	for id in ["tremor", "overgrow", "mist"]:
+		var c := _ab_card(H, s, id)
+		check(not c.usable and c.reason == "not enough energy", "energy 0: %s refused 'not enough energy' (got '%s')" % [id, c.reason])
+	check("not awakened" in _ab_card(H, s, "flood").reason, "energy 0: flood still 'not awakened' (checked before energy)")
+
+
+# 3. awaken with an empty draft; spread with no reachable hex
+func _ab_cards_refusals(H: Variant) -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	var s := g.state
+	s.draft.clear()
+	var aw := _ab_card(H, s, "awaken")
+	check(not aw.usable and aw.reason == "no powers left to awaken", "empty draft: awaken refused (got '%s')" % aw.reason)
+	s.roots.clear()
+	var sp := _ab_card(H, s, "spread")
+	check(not sp.usable and sp.reason != "", "no roots, no spread targets: spread unusable with a reason")
+	check(_ab_card(H, s, "gather").usable, "gather is still usable")
+
+
+# 4. OVER: nothing usable; every card says the game is over
+func _ab_cards_over(H: Variant) -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	g.state.phase = GameState.Phase.OVER
+	g.state.powers.assign(AB_POWERS)
+	g.state.energy = 20
+	for id in AB_IDS:
+		var c := _ab_card(H, g.state, id)
+		check(not c.usable and c.reason == "the game is over", "OVER: %s refused 'the game is over' (got '%s')" % [id, c.reason])
+
+
+# 5. rules text numbers come from the Rules consts; awaken names the next drafted power
+func _ab_cards_text(H: Variant) -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	var s := g.state
+	check(str(Rules.GATHER_ENERGY) in H.card(s, "gather").text, "gather text has GATHER_ENERGY")
+	var aw: Dictionary = H.card(s, "awaken")
+	check(str(Rules.AWAKEN_ENERGY) in aw.text, "awaken text has AWAKEN_ENERGY")
+	check(s.draft[0].capitalize() in aw.text, "awaken text names the next power %s (got '%s')" % [s.draft[0].capitalize(), aw.text])
+	s.draft.assign(["flood"])
+	check("Flood" in H.card(s, "awaken").text, "awaken text follows the draft (Flood)")
+	var sp: Dictionary = H.card(s, "spread")
+	check(str(Rules.SPREAD_REACH) in sp.text + sp.type, "spread text or type has SPREAD_REACH")
+	for id in AB_POWERS:
+		check(str(Rules.RANGE) in H.card(s, id).type, "%s type has RANGE" % id)
+	check(str(Rules.TREMOR_DAMAGE) in H.card(s, "tremor").text, "tremor text has TREMOR_DAMAGE")
+	check(str(Rules.OVERGROW_DAMAGE) in H.card(s, "overgrow").text, "overgrow text has OVERGROW_DAMAGE")
+	check(str(Rules.FLOOD_DAMAGE) in H.card(s, "flood").text, "flood text has FLOOD_DAMAGE")
+
+
+## Every card button's disabled state is the card model's.
+func _ab_synced(H: Variant, hud: Variant, s: GameState, label: String) -> void:
+	for id in AB_IDS:
+		var b: Button = hud.cards[id]
+		check(b.disabled == not H.card(s, id).usable, "%s: card %s disabled = not usable" % [label, id])
+
+
+# 6. the view: cards with art, End turn / Undo enablement, signals
+func _ab_view(H: Variant) -> void:
+	var hud: Variant = H.new()
+	check(hud is CanvasLayer, "Hud is a CanvasLayer")
+	var cards: Variant = hud.get("cards")
+	check(cards is Dictionary and cards.size() == 7, "Hud.cards has 7 cards")
+	if not cards is Dictionary:
+		hud.free()
+		return
+	for id in AB_IDS:
+		var b: Variant = cards.get(id)
+		check(b is Button, "card %s is a Button" % id)
+		if not b is Button:
+			continue
+		var art := (b as Button).get_node_or_null("Art") as TextureRect
+		check(art != null, "card %s has a TextureRect child 'Art'" % id)
+		if art != null:
+			check(art.texture != null and art.texture == load("res://assets/cards/%s.png" % id), "card %s art is assets/cards/%s.png" % [id, id])
+	check(hud.get("end_button") is Button and hud.get("undo_button") is Button, "Hud has end_button and undo_button")
+	for sig in ["played", "end_turn", "undo"]:
+		check(hud.has_signal(sig), "Hud has signal %s" % sig)
+	if not (hud.get("end_button") is Button and hud.get("undo_button") is Button and hud.has_signal("played") \
+			and hud.has_signal("end_turn") and hud.has_signal("undo")):
+		hud.free()
+		return
+	var g: Game = Game.new()
+	g.start(7)
+	hud.show_game(g)
+	check(hud.end_button.disabled, "GROWTH: End turn disabled")
+	check(hud.undo_button.disabled, "empty log: Undo disabled")
+	check(not hud.cards["gather"].disabled, "GROWTH: Gather enabled")
+	_ab_synced(H, hud, g.state, "GROWTH")
+	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
+	hud.show_game(g)
+	check(not hud.end_button.disabled, "POWERS: End turn enabled")
+	check(not hud.undo_button.disabled, "a play in the log: Undo enabled")
+	for id in AB_GROWTH:
+		check(hud.cards[id].disabled, "POWERS: %s disabled" % id)
+	_ab_synced(H, hud, g.state, "POWERS")
+	check(g.undo(), "fixture: undo")
+	hud.show_game(g)
+	check(hud.undo_button.disabled and hud.end_button.disabled, "after undo: Undo and End turn disabled again")
+	g.act({"type": "growth", "option": "gather"})
+	check(g.end_turn(), "fixture: end turn")
+	hud.show_game(g)
+	check(hud.end_button.disabled and hud.undo_button.disabled, "next turn: End turn and Undo disabled")
+	g.state.phase = GameState.Phase.OVER
+	hud.show_game(g)
+	check(hud.end_button.disabled, "OVER: End turn disabled")
+	_ab_synced(H, hud, g.state, "OVER")
+	# signals
+	var played := []
+	var ends := [0]
+	var undos := [0]
+	hud.played.connect(func(id): played.append(id))
+	hud.end_turn.connect(func(): ends[0] += 1)
+	hud.undo.connect(func(): undos[0] += 1)
+	for id in AB_IDS:
+		hud.cards[id].pressed.emit()
+	check(played == AB_IDS, "pressing each card emits played(id) (got %s)" % [played])
+	hud.end_button.pressed.emit()
+	check(ends[0] == 1 and undos[0] == 0, "pressing End turn emits end_turn once")
+	hud.undo_button.pressed.emit()
+	check(undos[0] == 1 and ends[0] == 1, "pressing Undo emits undo once")
+	hud.free()
