@@ -344,7 +344,7 @@ static func legal(s: GameState, a: Dictionary) -> String:
 		return "%s was already used this turn" % id
 	if POWERS[id].cost > s.energy:
 		return "not enough energy"
-	if not c is Vector2i or not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
+	if not c is Vector2i or not m.terrain.has(c) or not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
 		return "out of range: target a hex within %d of a root" % RANGE
 	match id:
 		"tremor":

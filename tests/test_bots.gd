@@ -179,14 +179,13 @@ static func score(s: GameState) -> float:
 		else:
 			gone += 1
 	var scars: int = s.map.surface.values().count(MapData.Surface.SCARRED)
-	var dist := 0
-	if not homes.is_empty():
-		dist = 1 << 30
-		for r in s.roots:
-			for h in homes:
-				dist = mini(dist, Hex.distance(r, h))
-		if s.roots.is_empty():
-			dist = 0
+	var dist := 0  # each live village's distance to its nearest root, summed (design: nearest only)
+	if not s.roots.is_empty():
+		for h in homes:
+			var d := 1 << 30
+			for r in s.roots:
+				d = mini(d, Hex.distance(r, h))
+			dist += d
 	return 10 * gone + worn - 2 * scars + s.roots.size() + 0.5 * s.energy - 2 * dist
 
 
