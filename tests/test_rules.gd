@@ -541,6 +541,7 @@ func _init() -> void:
 	_test_g2()
 	_test_g3()
 	_test_g4()
+	_test_g5()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2130,3 +2131,332 @@ func _g4_scar_threshold() -> void:
 	l.map.surface[Vector2i(8, 0)] = MapData.Surface.SCARRED
 	Rules.end_check(l, false)
 	check(l.phase == GameState.Phase.OVER and l.result == GameState.Result.LOSE, "no towns, waves done, 2 scars of 10 land: lose beats win")
+
+
+# --- G5: Game.changed (the hexes a view must refresh after start, act, undo, end_turn) ---
+
+const G5_NONE := Vector2i(9999, 9999)  # what a missing Game.changed reads as, so "empty" checks fail too
+
+
+func _test_g5() -> void:
+	_g5_type()
+	_g5_start_and_growth()
+	_g5_overgrow()
+	_g5_undo()
+	_g5_end_turn()
+	_g5_values()
+	_g5_refused()
+	_g5_real_maps()
+
+
+## g.changed, read by name so this file compiles before Game.changed exists (_g5_type reports that).
+func _g5_changed(g: Game) -> Array:
+	var v: Variant = g.get("changed")
+	if v is Array:
+		return v
+	return [G5_NONE]
+
+
+## Same hexes, same order.
+func _g5_eq(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if a[i] != b[i]:
+			return false
+	return true
+
+
+## Strictly increasing by (q, r): sorted, no duplicates.
+func _g5_sorted(a: Array) -> bool:
+	for i in range(1, a.size()):
+		var p: Vector2i = a[i - 1]
+		var q: Vector2i = a[i]
+		if not (p.x < q.x or (p.x == q.x and p.y < q.y)):
+			return false
+	return true
+
+
+## The map values changed compares: [surface, improvements by value].
+func _g5_vals(m: MapData) -> Array:
+	return [m.surface.duplicate(), _imp_vals(m)]
+
+
+## changed by the spec, from the values before a call and the map after it: hexes whose surface or
+## improvement value differs, plus every COMPLETE farm within 2 of one; sorted by (q, r).
+func _g5_expected(before: Array, m: MapData) -> Array:
+	var surf: Dictionary = before[0]
+	var imps: Dictionary = before[1]
+	var now := _imp_vals(m)
+	var diff := {}
+	for c in surf.keys() + m.surface.keys() + imps.keys() + now.keys():
+		if surf.get(c) != m.surface.get(c) or imps.get(c) != now.get(c):
+			diff[c] = true
+	var out := diff.duplicate()
+	for c in diff:
+		for h in Hex.spiral(c, 2):
+			var i: Variant = m.improvements.get(h)
+			if i != null and i.kind == MapData.Kind.FARM and i.state == MapData.State.COMPLETE:
+				out[h] = true
+	var hexes: Array = out.keys()
+	hexes.sort_custom(func(a, b): return a.x < b.x or (a.x == b.x and a.y < b.y))
+	return hexes
+
+
+## F (0, 0) MEADOW: town 0's live farm; the root (-1, 1) FOREST and town 0's village (0, -1) and camp
+## (1, -1) are 1 away; town 0's farm (2, 0) and a RUINED farm (1, 1) are 2 away; an unowned COMPLETE
+## farm (-3, 0) is 3 away. Town 0 resolve 5. Ready: POWERS, energy 10, all powers.
+func _g5_over_map() -> GameState:
+	var s := _tiny({Vector2i(0, 0): MEADOW, Vector2i(-1, 1): FOREST, Vector2i(0, -1): MEADOW, Vector2i(1, -1): FOREST,
+		Vector2i(2, 0): MEADOW, Vector2i(1, 1): MEADOW, Vector2i(-3, 0): MEADOW})
+	s.roots[Vector2i(-1, 1)] = true
+	Rules.new_town(s, Vector2i(0, -1))
+	_farm(s, Vector2i(0, 0), 0)
+	_camp(s, Vector2i(1, -1), 0)
+	_farm(s, Vector2i(2, 0), 0)
+	_put(s, Vector2i(1, 1), MapData.Kind.FARM, MapData.State.RUINED)
+	_put(s, Vector2i(-3, 0), MapData.Kind.FARM)
+	_g3_ready(s)
+	return s
+
+
+# 0. the member
+func _g5_type() -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	var v: Variant = g.get("changed")
+	check(v is Array and (v as Array).get_typed_builtin() == TYPE_VECTOR2I, "Game.changed is an Array[Vector2i]")
+
+
+# 1. start, Gather and Spread change no map data
+func _g5_start_and_growth() -> void:
+	for sd in [0, 7, 42]:
+		var g: Game = Game.new()
+		g.start(sd)
+		check(_g5_eq(_g5_changed(g), []), "start: changed empty (seed %d)" % sd)
+		check(g.act(_gather()), "fixture: gather (seed %d)" % sd)
+		check(_g5_eq(_g5_changed(g), []), "gather: changed empty (seed %d)" % sd)
+
+		g.start(sd)
+		var keys: Array = g.state.map.terrain.keys()
+		keys.sort()
+		var target: Variant = null
+		for c in keys:
+			if Rules.legal(g.state, _spread(c)) == "":
+				target = c
+				break
+		check(target != null, "fixture: a legal spread (seed %d)" % sd)
+		if target != null:
+			check(g.act(_spread(target)), "fixture: spread (seed %d)" % sd)
+			check(_g5_eq(_g5_changed(g), []), "spread (roots aren't map data): changed empty (seed %d)" % sd)
+
+	# start resets a non-empty changed
+	var go: Game = _g3_game(_g5_over_map())
+	check(go.act(_pw("overgrow", Vector2i(0, 0))), "fixture: overgrow")
+	check(not _g5_changed(go).is_empty(), "fixture: overgrow lists hexes")
+	go.start(3)
+	check(_g5_eq(_g5_changed(go), []), "start after a play: changed empty")
+
+
+# 2. overgrow a live farm: the hex and the COMPLETE farms within 2
+func _g5_overgrow() -> void:
+	var g: Game = _g3_game(_g5_over_map())
+	check(g.act(_pw("overgrow", Vector2i(0, 0))), "fixture: overgrow the farm")
+	check(g.state.towns[0].alive and g.state.towns[0].resolve == 4, "fixture: town 0 hit, still there")
+	var ch := _g5_changed(g)
+	check(Vector2i(0, 0) in ch, "overgrow: the overgrown hex is listed (got %s)" % [ch])
+	check(Vector2i(2, 0) in ch, "overgrow: a COMPLETE farm 2 away is listed (windmill neighbour)")
+	check(not Vector2i(-3, 0) in ch, "overgrow: a COMPLETE farm 3 away isn't listed")
+	check(not Vector2i(1, 1) in ch, "overgrow: a RUINED farm 2 away isn't listed")
+	check(not Vector2i(0, -1) in ch and not Vector2i(1, -1) in ch, "overgrow: an unchanged village and camp 1 away aren't listed")
+	check(not Vector2i(-1, 1) in ch, "overgrow: the root next to it isn't listed")
+	check(_g5_eq(ch, [Vector2i(0, 0), Vector2i(2, 0)]), "overgrow: changed is exactly [(0, 0), (2, 0)] (got %s)" % [ch])
+
+	# no farm nearby: just the hex
+	var s := _g5_over_map()
+	s.map.surface[Vector2i(1, 1)] = MapData.Surface.SCARRED
+	s.map.improvements.erase(Vector2i(1, 1))
+	s.map.clear_improvement(Vector2i(0, 0), MapData.Surface.NATURAL)
+	s.owner.erase(Vector2i(0, 0))
+	s.worked.erase(Vector2i(0, 0))
+	s.map.clear_improvement(Vector2i(2, 0), MapData.Surface.NATURAL)
+	s.owner.erase(Vector2i(2, 0))
+	s.worked.erase(Vector2i(2, 0))
+	var g2: Game = _g3_game(s)
+	check(g2.act(_pw("overgrow", Vector2i(1, 1))), "fixture: overgrow a scar")
+	check(_g5_eq(_g5_changed(g2), [Vector2i(1, 1)]), "overgrow a scar with no farm within 2: just that hex (got %s)" % [_g5_changed(g2)])
+
+
+# 3. undo lists what the undone play changed
+func _g5_undo() -> void:
+	var g: Game = _g3_game(_g5_over_map())
+	check(g.act(_pw("overgrow", Vector2i(0, 0))), "fixture: overgrow")
+	check(g.undo(), "fixture: undo")
+	check(g.state.map.improvements.has(Vector2i(0, 0)), "fixture: the farm is back")
+	var ch := _g5_changed(g)
+	check(_g5_eq(ch, [Vector2i(0, 0), Vector2i(2, 0)]), "undo overgrow: the farm and its farm neighbour (got %s)" % [ch])
+
+	# undo of a later play only: the earlier one stays, so isn't listed
+	var s := _g5_over_map()
+	s.phase = GameState.Phase.GROWTH
+	var g2: Game = _g3_game(s)
+	check(g2.act(_gather()) and g2.act(_pw("overgrow", Vector2i(0, 0))) and g2.act(_pw("tremor", Vector2i(0, -1))), "fixture: gather, overgrow, tremor")
+	check(g2.undo(), "fixture: undo the tremor")
+	check(_g5_eq(_g5_changed(g2), []), "undo a tremor (no map change) after an overgrow: changed empty (got %s)" % [_g5_changed(g2)])
+	check(g2.undo(), "fixture: undo the overgrow")
+	check(_g5_eq(_g5_changed(g2), [Vector2i(0, 0), Vector2i(2, 0)]), "then undo the overgrow: its hexes (got %s)" % [_g5_changed(g2)])
+
+
+## A radius-5 MEADOW island. Town 0 at HOME, intent Farm (1, 0); its farm (-1, 0) worked 2 (overworks);
+## a scar (4, 0) next to CLEARED (5, 0) (spreads); an unowned COMPLETE farm (1, -2), 2 from (1, 0); an
+## unowned COMPLETE farm (-4, 3), 3 from (-1, 0); town 1 at (5, -4), intent Clear (5, -5) FOREST; root (-4, 0).
+func _g5_turn_map() -> GameState:
+	var rows := {}
+	for c in Hex.spiral(Vector2i.ZERO, 5):
+		rows[c] = MEADOW
+	rows[Vector2i(5, -5)] = FOREST
+	var s := _tiny(rows)
+	s.roots[Vector2i(-4, 0)] = true
+	Rules.new_town(s, HOME)
+	Rules.new_town(s, Vector2i(5, -4))
+	_farm(s, Vector2i(-1, 0), 0)
+	s.worked[Vector2i(-1, 0)] = 2
+	s.map.surface[Vector2i(4, 0)] = MapData.Surface.SCARRED
+	s.map.surface[Vector2i(5, 0)] = MapData.Surface.CLEARED
+	_put(s, Vector2i(1, -2), MapData.Kind.FARM)
+	_put(s, Vector2i(-4, 3), MapData.Kind.FARM)
+	_set_intent(s, 0, Rules.FARM, Vector2i(1, 0))
+	_set_intent(s, 1, Rules.CLEAR, Vector2i(5, -5))
+	_g3_ready(s)
+	return s
+
+
+# 4. End turn: towns' targets, overwork and spread scars, farm neighbours; nothing unchanged
+func _g5_end_turn() -> void:
+	var g: Game = _g3_game(_g5_turn_map())
+	check(g.end_turn(), "fixture: end turn")
+	var m: MapData = g.state.map
+	check(_has_imp(g.state, Vector2i(1, 0), MapData.Kind.FARM) and _has_imp(g.state, Vector2i(5, -5), MapData.Kind.LUMBER_CAMP),
+		"fixture: town 0 farmed (1, 0), town 1 cleared (5, -5)")
+	check(m.surface[Vector2i(-1, 0)] == MapData.Surface.SCARRED and m.surface[Vector2i(5, 0)] == MapData.Surface.SCARRED,
+		"fixture: (-1, 0) overworked, the scar spread to (5, 0)")
+	check(g.state.phase == GameState.Phase.GROWTH and g.state.turn == 2, "fixture: the game goes on")
+	var ch := _g5_changed(g)
+	check(Vector2i(1, 0) in ch, "end turn: a Farm target is listed")
+	check(Vector2i(5, -5) in ch, "end turn: a Clear target is listed")
+	check(Vector2i(-1, 0) in ch, "end turn: an overwork scar is listed")
+	check(Vector2i(5, 0) in ch, "end turn: a spread scar is listed")
+	check(Vector2i(1, -2) in ch, "end turn: a COMPLETE farm 2 from a new farm is listed")
+	check(not Vector2i(-4, 3) in ch, "end turn: a COMPLETE farm 3 from the nearest change isn't listed")
+	check(not HOME in ch and not Vector2i(5, -4) in ch, "end turn: unchanged villages next to changes aren't listed")
+	check(not Vector2i(4, 0) in ch, "end turn: a scar that was already there isn't listed")
+	check(not Vector2i(-4, 0) in ch, "end turn: the root isn't listed")
+	check(_g5_eq(ch, [Vector2i(-1, 0), Vector2i(1, -2), Vector2i(1, 0), Vector2i(5, -5), Vector2i(5, 0)]),
+		"end turn: changed is exactly the 5 hexes, sorted (got %s)" % [ch])
+
+
+# 5. compared by value
+func _g5_values() -> void:
+	# act + undo rebuilds every improvement object (copy_from) with equal values: nothing changed
+	var s := _g5_over_map()
+	s.phase = GameState.Phase.GROWTH
+	var g: Game = _g3_game(s)
+	check(g.act(_gather()) and g.undo(), "fixture: gather, undo")
+	check(_g5_eq(_g5_changed(g), []), "undo restores new but equal improvements: changed empty (got %s)" % [_g5_changed(g)])
+
+	# same kind and state, another turn: changed
+	g.state.map.improvements[Vector2i(-3, 0)] = MapData.Improvement.new(MapData.Kind.FARM, MapData.State.COMPLETE, 3)
+	check(g.act(_gather()), "fixture: gather")
+	check(_g5_eq(_g5_changed(g), []), "gather after an off-the-books edit: changed empty (the edit came before the call)")
+	check(g.undo(), "fixture: undo restores the snapshot's turn 0")
+	check(_g5_eq(_g5_changed(g), [Vector2i(-3, 0)]), "an improvement replaced by the same kind and state but another turn is listed (got %s)" % [_g5_changed(g)])
+
+	# End turn with no map change: empty, though the state moved on
+	var q := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(-1, 0): MEADOW})
+	Rules.new_town(q, HOME)
+	q.roots[Vector2i(1, 0)] = true
+	_put(q, Vector2i(-1, 0), MapData.Kind.FARM)
+	_g3_ready(q)
+	var gq: Game = _g3_game(q)
+	check(gq.act(_pw("tremor", HOME)), "fixture: tremor sets changed")
+	check(gq.end_turn() and gq.state.turn == 2, "fixture: end turn moves to turn 2")
+	check(_g5_eq(_g5_changed(gq), []), "end turn with no surface or improvement change: changed empty (got %s)" % [_g5_changed(gq)])
+
+
+# 6. refused calls
+func _g5_refused() -> void:
+	var g: Game = _g3_game(_g5_over_map())
+	check(g.act(_pw("overgrow", Vector2i(0, 0))) and not _g5_changed(g).is_empty(), "fixture: overgrow lists hexes")
+	check(not g.act(_pw("overgrow", Vector2i(-1, 1))), "fixture: overgrow on NATURAL is refused")
+	check(_g5_eq(_g5_changed(g), []), "a refused act: changed empty")
+
+	# a winning play lists the hex and the ruins; then refused End turn and act: empty
+	var s := _g5_over_map()
+	s.towns[0]["resolve"] = 1
+	var gw: Game = _g3_game(s)
+	check(gw.act(_pw("overgrow", Vector2i(0, 0))), "fixture: overgrow at resolve 1")
+	check(gw.state.phase == GameState.Phase.OVER and gw.state.result == GameState.Result.WIN, "fixture: the town left, game won")
+	check(_g5_eq(_g5_changed(gw), [Vector2i(0, -1), Vector2i(0, 0), Vector2i(1, -1), Vector2i(2, 0)]),
+		"a town leaving: the overgrown hex and its ruined village, camp and farm (got %s)" % [_g5_changed(gw)])
+	check(not gw.end_turn(), "fixture: end turn refused when over")
+	check(_g5_eq(_g5_changed(gw), []), "a refused end turn: changed empty")
+	var gg: Game = _g3_game(_g5_over_map())
+	gg.state.phase = GameState.Phase.GROWTH
+	check(gg.act(_pw("overgrow", Vector2i(0, 0))) == false, "fixture: a power in GROWTH is refused")
+	check(_g5_eq(_g5_changed(gg), []), "a refused act after start: changed empty")
+
+
+## Runs call (a Game method) and checks changed against the spec; returns changed.
+func _g5_step(g: Game, call: Callable, label: String) -> Array:
+	var before := _g5_vals(g.state.map)
+	var ok: bool = call.call()
+	check(ok, "%s: accepted" % label)
+	var ch := _g5_changed(g)
+	var want := _g5_expected(before, g.state.map)
+	check(_g5_eq(ch, want), "%s: changed %s, expected %s" % [label, ch, want])
+	check(_g5_sorted(ch), "%s: changed sorted by (q, r), no duplicates" % label)
+	return ch
+
+
+# 7. real maps: every act, undo and End turn lists exactly the spec's hexes, sorted
+func _g5_real_maps() -> void:
+	var nonempty := 0
+	var ends := 0
+	for sd in 6:
+		var g: Game = Game.new()
+		g.start(sd)
+		var keys: Array = g.state.map.terrain.keys()
+		keys.sort()
+		var turns := 0
+		while g.state.phase != GameState.Phase.OVER and turns < 15:
+			turns += 1
+			var growth := _gather()
+			if not g.state.draft.is_empty():
+				growth = _awaken()
+			else:
+				for c in keys:
+					if Rules.legal(g.state, _spread(c)) == "":
+						growth = _spread(c)
+						break
+			_g5_step(g, func(): return g.act(growth), "seed %d turn %d growth %s" % [sd, g.state.turn, growth.option])
+			var ids: Array = g.state.powers.duplicate()
+			ids.sort()
+			for id in ids:
+				for c in keys:
+					if g.state.phase != GameState.Phase.POWERS:
+						break
+					var a := _pw(id, c)
+					if Rules.legal(g.state, a) == "":
+						_g5_step(g, func(): return g.act(a), "seed %d turn %d %s %s" % [sd, g.state.turn, id, c])
+						break
+			if g.log.size() > 1:
+				var last: Dictionary = g.log[-1].duplicate(true)
+				_g5_step(g, func(): return g.undo(), "seed %d turn %d undo" % [sd, g.state.turn])
+				_g5_step(g, func(): return g.act(last), "seed %d turn %d redo" % [sd, g.state.turn])
+			if g.state.phase == GameState.Phase.OVER:
+				break
+			var ech := _g5_step(g, func(): return g.end_turn(), "seed %d turn %d end turn" % [sd, g.state.turn])
+			ends += 1
+			if not ech.is_empty():
+				nonempty += 1
+	check(nonempty >= 5, "real maps: End turn changed hexes at least 5 times (got %d of %d)" % [nonempty, ends])
