@@ -545,6 +545,7 @@ func _init() -> void:
 	_test_action_bar()
 	_test_settler_playback()
 	_test_settler_playback_review()
+	_test_card_effects()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -3076,3 +3077,168 @@ func _test_settler_playback_review() -> void:
 	g.start(8)
 	check(not g.resolving and g.step == 0, "start() resets resolving and step")
 	check(g.act({"type": "growth", "option": "gather"}), "after start() mid-turn: play works")
+
+
+# --- Card effects: EffectsView.plan(before, after, action) = what a play shows (pure, by name) ---
+
+const CE_PATH := "res://scripts/effects_view.gd"
+const CE_MINUS := "−"  # U+2212 MINUS SIGN
+
+
+func _test_card_effects() -> void:
+	var E: Variant = load(CE_PATH) if ResourceLoader.exists(CE_PATH) else null
+	check(E != null, "scripts/effects_view.gd exists")
+	if E == null:
+		return
+	var has_plan: bool = (E as Script).get_script_method_list().any(func(m): return m.name == "plan")
+	check(has_plan, "EffectsView.plan exists")
+	if not has_plan:
+		return
+	_ce_gather(E)
+	_ce_awaken(E)
+	_ce_spread(E)
+	_ce_tremor(E)
+	_ce_overgrow(E)
+	_ce_mist(E)
+	_ce_flood(E)
+	_ce_real_game(E)
+
+
+## Applies legal action a to s and returns plan(before, s, a); checks plan leaves `before` alone.
+func _ce_run(E: Variant, s: GameState, a: Dictionary) -> Array:
+	check(Rules.legal(s, a) == "", "effects fixture: %s is legal (%s)" % [a, Rules.legal(s, a)])
+	var before := s.clone()
+	var d := before.digest()
+	Rules.apply(s, a)
+	var got: Variant = E.call("plan", before, s, a)
+	check(before.digest() == d, "plan(%s) leaves before unchanged" % [a])
+	check(got is Array, "plan(%s) returns an Array" % [a])
+	return got if got is Array else []
+
+
+## The effect, without its colour (checked only for type).
+func _ce_e(kind: String, hex: Variant = null, hexes: Array = [], text := "") -> Dictionary:
+	return {"kind": kind, "hex": hex, "hexes": hexes, "text": text}
+
+
+func _ce_same(e: Variant, want: Dictionary) -> bool:
+	if not e is Dictionary or not e.get("color") is Color:
+		return false
+	for k in ["kind", "hex", "text"]:
+		if typeof(e.get(k)) != typeof(want[k]) or e.get(k) != want[k]:
+			return false
+	return e.get("hexes") is Array and _g5_eq(e.hexes, want.hexes)
+
+
+## got is exactly want, in order (every entry with a Color colour).
+func _ce_match(got: Array, want: Array, label: String) -> void:
+	var ok := got.size() == want.size()
+	for i in mini(got.size(), want.size()):
+		ok = ok and _ce_same(got[i], want[i])
+	check(ok, "%s: plan is %s (got %s)" % [label, want, got])
+
+
+func _ce_minus(n: int) -> String:
+	return CE_MINUS + str(n)
+
+
+# 1. gather: motes at every root (sorted), then "+3 energy" at the first root
+func _ce_gather(E: Variant) -> void:
+	var s := _g3_spread_map()  # roots (0, 0) then (-1, 1): keys() is not sorted
+	var roots: Array = [Vector2i(-1, 1), Vector2i(0, 0)]
+	_ce_match(_ce_run(E, s, _gather()), [_ce_e("motes", null, roots),
+		_ce_e("text", roots[0], [], "+%d energy" % Rules.GATHER_ENERGY)], "gather")
+
+
+# 2. awaken: motes, "+1 energy", "<Power> awakens" (the power drafted)
+func _ce_awaken(E: Variant) -> void:
+	var roots: Array = [Vector2i(-1, 1), Vector2i(0, 0)]
+	for p in ["mist", "flood"]:
+		var s := _g3_spread_map()
+		s.draft.assign([p])
+		_ce_match(_ce_run(E, s, _awaken()), [_ce_e("motes", null, roots),
+			_ce_e("text", roots[0], [], "+%d energy" % Rules.AWAKEN_ENERGY),
+			_ce_e("text", roots[0], [], "%s awakens" % p.capitalize())], "awaken %s" % p)
+
+
+# 3. spread: a ring at the new root only
+func _ce_spread(E: Variant) -> void:
+	_ce_match(_ce_run(E, _g3_spread_map(), _spread(Vector2i(1, 0))), [_ce_e("ring", Vector2i(1, 0))], "spread")
+
+
+# 4. tremor: shake at the town, its resolve drop at its home; a broken town also leaves
+func _ce_tremor(E: Variant) -> void:
+	_ce_match(_ce_run(E, _g3_town_map(), _pw("tremor", HOME)),
+		[_ce_e("tremor", HOME), _ce_e("text", HOME, [], _ce_minus(2))], "tremor")
+	var home := Vector2i(-2, 0)  # town 1 of the flood map, 2 from the root
+	var b := _g3_flood_map(false)
+	b.towns[1]["resolve"] = 2
+	_ce_match(_ce_run(E, b, _pw("tremor", home)), [_ce_e("tremor", home), _ce_e("text", home, [], _ce_minus(2)),
+		_ce_e("text", home, [], "Town 1 leaves!")], "tremor breaks town 1")
+	var one := _g3_flood_map(false)
+	one.towns[1]["resolve"] = 1
+	_ce_match(_ce_run(E, one, _pw("tremor", home)), [_ce_e("tremor", home), _ce_e("text", home, [], _ce_minus(1)),
+		_ce_e("text", home, [], "Town 1 leaves!")], "tremor on resolve 1: the drop is what was lost (−1)")
+
+
+# 5. overgrow: a sprout; an owned farm costs its town 1 at its home, unowned land nobody
+func _ce_overgrow(E: Variant) -> void:
+	_ce_match(_ce_run(E, _g3_over_map(), _pw("overgrow", Vector2i(1, 0))),
+		[_ce_e("sprout", Vector2i(1, 0)), _ce_e("text", Vector2i(1, -1), [], _ce_minus(1))], "overgrow a farm")
+	_ce_match(_ce_run(E, _g3_over_map(), _pw("overgrow", Vector2i(-1, 0))), [_ce_e("sprout", Vector2i(-1, 0))], "overgrow scarred land")
+
+
+# 6. mist: mist at the town, "loses its way", no resolve text
+func _ce_mist(E: Variant) -> void:
+	var got := _ce_run(E, _g3_town_map(), _pw("mist", HOME))
+	_ce_match(got, [_ce_e("mist", HOME), _ce_e("text", HOME, [], "loses its way")], "mist")
+	check(not got.any(func(e): return e is Dictionary and str(e.get("text")).begins_with(CE_MINUS)), "mist: no resolve text")
+
+
+## The flood's hexes: the target and its on-map neighbours, sorted.
+func _ce_flood_hexes(s: GameState, c: Vector2i) -> Array:
+	var out: Array = [c]
+	for n in Hex.neighbors(c):
+		if s.map.terrain.has(n):
+			out.append(n)
+	out.sort()
+	return out
+
+
+# 7. flood: the flooded hexes, "−2" once per town that lost land (town 0 lost two, town 1 one)
+func _ce_flood(E: Variant) -> void:
+	var t := Vector2i(0, 0)
+	var s := _g3_flood_map(true)
+	var got := _ce_run(E, s, _pw("flood", t))
+	var hexes := _ce_flood_hexes(s, t)
+	check(hexes.size() == 7, "fixture: the flooded hex and its 6 neighbours are on the map")
+	_ce_match(got, [_ce_e("flood", t, hexes), _ce_e("text", Vector2i(2, 0), [], _ce_minus(2)),
+		_ce_e("text", Vector2i(-2, 0), [], _ce_minus(2))], "flood two towns")
+	check(got.filter(func(e): return e is Dictionary and str(e.get("text")).begins_with(CE_MINUS)).size() == 2,
+		"flood: one resolve text per town that lost land")
+
+	var br := _g3_flood_map(true)
+	br.towns[1]["resolve"] = 2
+	_ce_match(_ce_run(E, br, _pw("flood", t)), [_ce_e("flood", t, hexes), _ce_e("text", Vector2i(2, 0), [], _ce_minus(2)),
+		_ce_e("text", Vector2i(-2, 0), [], _ce_minus(2)), _ce_e("text", Vector2i(-2, 0), [], "Town 1 leaves!")], "flood breaks town 1")
+
+	var dry := _g3_flood_map(true)  # nothing owned around the target
+	for c in [Vector2i(1, 0), Vector2i(1, -1), Vector2i(-1, 0)]:
+		dry.map.clear_improvement(c, MapData.Surface.NATURAL)
+		dry.owner.erase(c)
+		dry.worked.erase(c)
+	_ce_match(_ce_run(E, dry, _pw("flood", t)), [_ce_e("flood", t, hexes)], "flood where no town loses land")
+
+
+# 8. a real game through Game.act: gather on seed 7 shows motes at its sorted roots
+func _ce_real_game(E: Variant) -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	var before := g.state.clone()
+	check(g.act(_gather()), "effects fixture: gather on seed 7")
+	var roots: Array = g.state.roots.keys()
+	roots.sort()
+	check(not roots.is_empty(), "effects fixture: seed 7 has roots")
+	var got: Variant = E.call("plan", before, g.state, _gather())
+	_ce_match(got if got is Array else [], [_ce_e("motes", null, roots), _ce_e("text", roots[0], [], "+%d energy" % Rules.GATHER_ENERGY)],
+		"gather on seed 7")

@@ -227,6 +227,7 @@ func _init() -> void:
 func _finish(board) -> void:
 	await _test_settler_playback(board)
 	await _test_settler_playback_review(board)
+	await _test_card_effects(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -978,3 +979,260 @@ func _sp_near(n: Node3D, c: Vector2i) -> bool:
 		if Vector2(p.x - at.x, p.z - at.z).length() > Hex.SIZE:
 			return false
 	return n.get_child_count() > 0
+
+
+# --- Card effects: EffectsView.play / shake, ImprovementView.jolt, Scatter sprouts, Hud.fly ---
+
+const CE_PATH := "res://scripts/effects_view.gd"
+const CE_KINDS := ["motes", "ring", "tremor", "sprout", "mist", "flood", "text"]
+
+
+func _test_card_effects(board) -> void:
+	var m := MapData.generate(7, 9)  # demo: villages, farms (empty scatter plans) and forests
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		await _ce_play(board, fx)
+		await _ce_shake(board, fx)
+		fx.queue_free()
+	await _ce_jolt(board)
+	await _ce_scatter(board, m)
+	await _ce_hud()
+	_sp_finish_tweens()
+	await process_frame
+	root.remove_child(board)
+
+
+## Lets every tween end, then the queue_frees run.
+func _ce_settle() -> void:
+	_sp_finish_tweens()
+	await process_frame
+	await process_frame
+
+
+## An EffectsView in the tree, or null (one FAIL per missing member).
+func _ce_view() -> Variant:
+	var E: Variant = load(CE_PATH) if ResourceLoader.exists(CE_PATH) else null
+	check(E != null, "scripts/effects_view.gd exists")
+	if E == null:
+		return null
+	var fx: Variant = E.new()
+	check(fx is Node3D, "EffectsView is a Node3D")
+	var ok: bool = fx is Node3D
+	for f in ["play", "shake"]:
+		check(fx.has_method(f), "EffectsView.%s exists" % f)
+		ok = ok and fx.has_method(f)
+	var has_cam: bool = fx.get_property_list().any(func(p): return p.name == "cam")
+	check(has_cam, "EffectsView.cam exists")
+	if not ok or not has_cam:
+		fx.free()
+		return null
+	root.add_child(fx)
+	return fx
+
+
+func _ce_entry(kind: String, c: Vector2i) -> Dictionary:
+	var e := {"kind": kind, "hex": c, "hexes": [], "text": "", "color": Color(0.8, 1.0, 0.6)}
+	match kind:
+		"motes":
+			e.hex = null
+			e.hexes = [c, c + Vector2i(1, 0)]
+		"flood":
+			var hs: Array = [c] + Hex.neighbors(c)
+			hs.sort()
+			e.hexes = hs
+		"text":
+			e.text = "−2"
+	return e
+
+
+# 1. every kind adds a child; each frees itself once its tween ends
+func _ce_play(board, fx: Variant) -> void:
+	for kind in CE_KINDS:
+		var n: int = fx.get_child_count()
+		fx.play(_ce_entry(kind, Vector2i(0, 0)), board.terrain, false)
+		check(fx.get_child_count() > n, "play %s: adds a child (%d -> %d)" % [kind, n, fx.get_child_count()])
+		await _ce_settle()
+		check(fx.get_child_count() == 0, "play %s: its children are freed after the tweens (%d left)" % [kind, fx.get_child_count()])
+
+
+## Steps every tween in small slices; true if cam was ever off centre on the way.
+func _ce_moved(cam: Camera3D) -> bool:
+	var moved := false
+	for i in 40:
+		for tw in get_processed_tweens():
+			tw.custom_step(0.01)
+		moved = moved or cam.h_offset != 0.0 or cam.v_offset != 0.0
+	return moved
+
+
+# 2. tremor shakes the camera (and settles exactly at 0); reduced motion never touches it; shake() itself
+func _ce_shake(board, fx: Variant) -> void:
+	var cam := Camera3D.new()
+	root.add_child(cam)
+	fx.cam = cam
+	fx.play(_ce_entry("tremor", Vector2i(0, 0)), board.terrain, false)
+	check(_ce_moved(cam), "tremor: the camera offsets leave 0 partway")
+	await _ce_settle()
+	check(cam.h_offset == 0.0 and cam.v_offset == 0.0, "tremor: the camera offsets end at exactly 0 (%f, %f)" % [cam.h_offset, cam.v_offset])
+
+	var n: int = fx.get_child_count()
+	fx.play(_ce_entry("tremor", Vector2i(0, 0)), board.terrain, true)
+	check(fx.get_child_count() > n, "reduced tremor: still adds a child")
+	var still := true
+	for i in 40:
+		for tw in get_processed_tweens():
+			tw.custom_step(0.01)
+		still = still and cam.h_offset == 0.0 and cam.v_offset == 0.0
+	await _ce_settle()
+	check(still and cam.h_offset == 0.0 and cam.v_offset == 0.0, "reduced tremor: the camera offsets stay 0 throughout")
+
+	fx.shake(cam)
+	check(_ce_moved(cam), "shake: the camera offsets leave 0 partway")
+	await _ce_settle()
+	check(cam.h_offset == 0.0 and cam.v_offset == 0.0, "shake: the camera offsets end at exactly 0 (%f, %f)" % [cam.h_offset, cam.v_offset])
+	fx.cam = null
+	cam.queue_free()
+
+
+# 3. jolt: the hex's buildings hop up and land back exactly; a hex without buildings is a no-op
+func _ce_jolt(board) -> void:
+	var iv = board.improvement_view
+	check(iv.has_method("jolt"), "ImprovementView.jolt exists")
+	if not iv.has_method("jolt"):
+		return
+	var keys: Array = iv.nodes.keys()
+	keys.sort()
+	check(not keys.is_empty(), "jolt fixture: an improvement node")
+	if keys.is_empty():
+		return
+	var n: Node3D = iv.nodes[keys[0]]
+	var start := n.transform
+	iv.jolt(keys[0])
+	var top := start.origin.y
+	for i in 40:
+		for tw in get_processed_tweens():
+			tw.custom_step(0.01)
+		top = maxf(top, n.position.y)
+	check(top > start.origin.y, "jolt: the node rises partway (top %f, start %f)" % [top, start.origin.y])
+	await _ce_settle()
+	check(is_instance_valid(n) and n.transform == start, "jolt: the node ends exactly where it started (%s)" % n.transform)
+	var kids: int = iv.get_child_count()
+	var tweens := get_processed_tweens().size()
+	iv.jolt(Vector2i(9999, 9999))
+	check(iv.get_child_count() == kids and get_processed_tweens().size() == tweens, "jolt on a hex without buildings does nothing")
+
+
+## The largest axis scale of a basis.
+func _ce_scale(b: Basis) -> float:
+	var v := b.get_scale()
+	return maxf(absf(v.x), maxf(absf(v.y), absf(v.z)))
+
+
+# 4. scatter: refresh(c, true) grows a hex's props from stand-ins, then rebuilds its chunk once
+func _ce_scatter(board, m: MapData) -> void:
+	var sc = board.scatter
+	var two: bool = sc.get_method_argument_count("refresh") == 2
+	check(two, "Scatter.refresh takes (c, animate)")
+	var has_sprouts: bool = sc.get("sprouts") is Dictionary
+	check(has_sprouts, "Scatter.sprouts exists (a Dictionary)")
+	if not two or not has_sprouts:
+		return
+	var tm = board.terrain
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var forest := keys.filter(func(h): return m.terrain[h] == T.FOREST and not Scatter.plan(m, tm, h).is_empty())
+	var bare := keys.filter(func(h): return m.terrain[h] != T.OCEAN and Scatter.plan(m, tm, h).is_empty())
+	check(not forest.is_empty() and not bare.is_empty(), "scatter fixture: a forest hex with props and a land hex without")
+	if forest.is_empty() or bare.is_empty():
+		return
+	var f: Vector2i = forest[0]
+	var k := Scatter.chunk_of(f)
+	var plan := Scatter.plan(m, tm, f)
+
+	# animate, props: stand-ins start tiny, no rebuild until the tweens end, then exactly one
+	var n0: int = sc.rebuilds[k]
+	sc.refresh(f, true)
+	var holder: Variant = sc.sprouts.get(f)
+	check(holder is Node3D and holder.get_parent() == sc, "refresh(c, true): sprouts[c] is a Node3D child of the scatter")
+	check(sc.rebuilds[k] == n0, "refresh(c, true): the chunk is not rebuilt yet (%d -> %d)" % [n0, sc.rebuilds[k]])
+	if holder is Node3D:
+		check(holder.get_child_count() == plan.size(), "refresh(c, true): one stand-in per prop (%d, plan %d)" % [holder.get_child_count(), plan.size()])
+		var tiny := true
+		for i in mini(holder.get_child_count(), plan.size()):
+			var ch: Node = holder.get_child(i)
+			if not ch is MultiMeshInstance3D:
+				tiny = false
+				continue
+			var mmi := ch as MultiMeshInstance3D
+			# instance transforms read back as identity under --headless, so the node's scale is what shows
+			var s := _ce_scale(mmi.global_transform.basis)
+			if mmi.multimesh != null and mmi.multimesh.instance_count > 0:
+				s *= _ce_scale(mmi.multimesh.get_instance_transform(0).basis)
+			tiny = tiny and s < 0.1 * _ce_scale(plan[i].xform.basis)
+		check(tiny, "refresh(c, true): every stand-in is a MultiMeshInstance3D starting below 10% of its prop's scale")
+	await _ce_settle()
+	check(holder == null or not is_instance_valid(holder), "after the tweens: the sprout holder is freed")
+	check(not sc.sprouts.has(f), "after the tweens: sprouts no longer has c")
+	check(sc.rebuilds[k] == n0 + 1, "after the tweens: the chunk was rebuilt exactly once (%d -> %d)" % [n0, sc.rebuilds[k]])
+
+	# animate, empty plan: rebuilt at once, no sprout, nothing more later
+	var b: Vector2i = bare[0]
+	var kb := Scatter.chunk_of(b)
+	var nb: int = sc.rebuilds[kb]
+	sc.refresh(b, true)
+	check(sc.rebuilds[kb] == nb + 1 and not sc.sprouts.has(b), "refresh(c, true) with no props: rebuilt at once, no sprout")
+	await _ce_settle()
+	check(sc.rebuilds[kb] == nb + 1, "refresh(c, true) with no props: no further rebuild (%d -> %d)" % [nb, sc.rebuilds[kb]])
+
+	# an instant refresh cancels a pending sprout: one rebuild in all
+	sc.refresh(f, true)
+	var pending: Variant = sc.sprouts.get(f)
+	var n1: int = sc.rebuilds[k]
+	sc.refresh(f)
+	check(sc.rebuilds[k] == n1 + 1, "refresh(c) over a sprout: rebuilt at once")
+	check(not sc.sprouts.has(f), "refresh(c) over a sprout: the sprout entry is erased")
+	await _ce_settle()
+	check(pending == null or not is_instance_valid(pending), "refresh(c) over a sprout: its holder is freed")
+	check(sc.rebuilds[k] == n1 + 1, "refresh(c) over a sprout: no extra rebuild when its tweens end (%d -> %d)" % [n1, sc.rebuilds[k]])
+
+	# BoardView.refresh passes animate on to the scatter
+	board.refresh(f, true)
+	check(sc.sprouts.has(f), "BoardView.refresh(c, true) sprouts the scatter too")
+	await _ce_settle()
+	check(not sc.sprouts.has(f), "BoardView.refresh(c, true): the sprout finishes")
+
+
+# 5. HUD: fly a copy of a card face (freed after its tween); energy_point lies in the status panel
+func _ce_hud() -> void:
+	var H: Variant = _ab_hud()
+	if H == null:
+		return
+	var secs: Variant = (H as Script).get_script_constant_map().get("FLY_SECONDS")
+	check(secs is float and is_equal_approx(secs, 0.3), "Hud.FLY_SECONDS is 0.3 (got %s)" % [secs])
+	var hud: Variant = H.new()
+	var ok := true
+	for f in ["fly", "energy_point"]:
+		check(hud.has_method(f), "Hud.%s exists" % f)
+		ok = ok and hud.has_method(f)
+	if not ok:
+		hud.free()
+		return
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)  # the status panel has text, so a size
+	root.add_child(hud)
+	await process_frame
+	var c: Variant = hud.fly("tremor", Vector2(400, 300))
+	check(c is Control and is_instance_valid(c) and hud.is_ancestor_of(c), "fly returns a Control inside the HUD")
+	if c is Control:
+		var art := (c as Control).find_child("Art", true, false) as TextureRect
+		check(art != null and art.texture == load("res://assets/cards/tremor.png"), "fly: the copy shows the card's art")
+	await _ce_settle()
+	check(not is_instance_valid(c), "fly: the copy is freed once its tween ends")
+	var p: Vector2 = hud.energy_point()
+	var r: Rect2 = hud._status.get_global_rect()
+	check(r.size.x > 0.0 and r.has_point(p), "energy_point %s lies inside the status panel %s" % [p, r])
+	hud.queue_free()
