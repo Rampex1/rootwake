@@ -62,6 +62,7 @@ func end_turn() -> bool:
 	snapshot = state.clone()
 	log.clear()
 	_preview = null
+	refusal = ""
 	_diff(before)
 	return true
 
@@ -80,6 +81,7 @@ func add_energy(n: int) -> void:
 	state.energy += n
 	snapshot.energy += n
 	_preview = null
+	refusal = ""
 	changed = []
 
 

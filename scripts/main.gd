@@ -221,18 +221,15 @@ func _update_info() -> void:
 
 func _game_lines(s: GameState) -> Array:
 	var phase: String = GameState.Phase.keys()[s.phase]
-	var out := ["", "Turn %d of %d   %s   energy %d   income +%d" % [s.turn, Rules.LAST_TURN, phase, s.energy, Rules.income(s)]]
+	var over := s.phase == GameState.Phase.OVER
+	var next := "" if over else "   next turn +%d" % (game.preview().energy - s.energy)  # income after settlers act
+	var out := ["", "Turn %d of %d   %s   energy %d%s" % [s.turn, Rules.LAST_TURN, phase, s.energy, next]]
 	var pw := []
 	for id in s.powers:
 		pw.append("%s %d" % [id, Rules.cost(s, id)])
 	out.append("Powers (cost now): %s   to awaken: %s" % [", ".join(pw), ", ".join(s.draft) if not s.draft.is_empty() else "none"])
-	var land := 0
-	var scars := 0
-	for c in s.map.terrain:
-		if s.map.terrain[c] != Island.T.OCEAN:
-			land += 1
-			scars += 1 if s.map.surface[c] == MapData.Surface.SCARRED else 0
-	out.append("Roots %d   scars %d (lose at %d of %d land)" % [s.roots.size(), scars, ceili(land / float(Rules.SCAR_LOSE_PER)), land])
+	var sl := Rules.scar_land(s)
+	out.append("Roots %d   scars %d (lose at %d of %d land)" % [s.roots.size(), sl.x, Rules.scar_limit(sl.y), sl.y])
 	for t in s.towns:
 		if t.alive:
 			out.append("Town %d at %s: resolve %d/%d, next %s %s" % [t.id, t.home, t.resolve, Rules.MAX_RESOLVE, t.intent.kind, "" if t.intent.target == null else str(t.intent.target)])

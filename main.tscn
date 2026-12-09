@@ -97,4 +97,4 @@ anchor_bottom = 1.0
 offset_left = 20.0
 offset_top = -40.0
 theme_override_font_sizes/font_size = 14
-text = "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game"
+text = "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island"

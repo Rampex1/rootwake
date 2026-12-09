@@ -2147,6 +2147,7 @@ func _test_g5() -> void:
 	_g5_values()
 	_g5_refused()
 	_g5_real_maps()
+	_g5_review()
 
 
 ## g.changed, read by name so this file compiles before Game.changed exists (_g5_type reports that).
@@ -2460,3 +2461,34 @@ func _g5_real_maps() -> void:
 			if not ech.is_empty():
 				nonempty += 1
 	check(nonempty >= 5, "real maps: End turn changed hexes at least 5 times (got %d of %d)" % [nonempty, ends])
+
+
+## G5 review: F9 survives undo, a refused undo clears changed, windmill reach is a hex distance,
+## stale refusals clear, the scar limit matches end_check.
+func _g5_review() -> void:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(0, 1): MEADOW, Vector2i(2, 2): MEADOW,
+		Vector2i(1, 1): MEADOW, Vector2i(2, 1): MEADOW})
+	Rules.new_town(s, HOME)
+	_farm(s, Vector2i(1, 0), 0)
+	s.roots[Vector2i(0, 1)] = true
+	s.towns[0].intent = {"kind": Rules.IDLE, "target": null}
+	_put(s, Vector2i(2, 2), MapData.Kind.FARM)  # a complete farm 3 from (1, 0) on a diagonal offset
+	s.next_wave = Rules.WAVES.size() - 1
+	s.powers.assign(ALL_POWERS)
+	var g: Game = _g3_game(s)
+	g.add_energy(5)
+	var e: int = g.state.energy
+	check(g.act(_gather()) and g.undo() and g.state.energy == e, "F9 energy survives an undo")
+	check(g.state.phase == GameState.Phase.GROWTH, "fixture: back in growth")
+	check(g.act(_gather()), "fixture: gather")
+	check(g.act(_pw("overgrow", Vector2i(1, 0))), "fixture: overgrow the farm")
+	check(not Vector2i(2, 2) in _g5_changed(g), "a farm 3 away (offset (1, 2)) is not a windmill neighbour")
+	g.act(_pw("overgrow", Vector2i(50, 50)))
+	check(g.refusal != "", "fixture: a refused act")
+	g.state.towns[0].intent = {"kind": Rules.FARM, "target": Vector2i(1, 0)}
+	check(g.end_turn() and g.refusal == "", "a successful end turn clears the last refusal")
+	check(not _g5_changed(g).is_empty(), "fixture: the end turn changed the map")
+	check(not g.undo() and _g5_changed(g).is_empty(), "a refused undo leaves changed empty")
+	for land in [9, 10, 11, 101]:
+		var lim := Rules.scar_limit(land)
+		check(Rules.SCAR_LOSE_PER * lim >= land and Rules.SCAR_LOSE_PER * (lim - 1) < land, "scar_limit(%d) is the first losing count" % land)

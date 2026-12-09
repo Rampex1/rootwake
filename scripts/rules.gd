@@ -434,16 +434,12 @@ static func leave(s: GameState, t: Dictionary) -> void:
 
 ## Lose (scars, no roots, or towns left at the last turn) beats win (no towns, no waves left).
 static func end_check(s: GameState, final: bool) -> void:
-	var land := 0
-	var scars := 0
-	for c in s.map.terrain:
-		if s.map.terrain[c] != T.OCEAN:
-			land += 1
-			if s.map.surface[c] == MapData.Surface.SCARRED:
-				scars += 1
+	var sl := scar_land(s)
+	var scars := sl.x
+	var land := sl.y
 	var live := s.towns.any(func(t): return t.alive)
 	var why := ""
-	if SCAR_LOSE_PER * scars >= land:
+	if scars >= scar_limit(land):
 		why = "the land is too scarred (%d of %d hexes)" % [scars, land]
 	elif s.roots.is_empty():
 		why = "the spirit has no roots left"
@@ -459,6 +455,22 @@ static func end_check(s: GameState, final: bool) -> void:
 	s.phase = GameState.Phase.OVER
 	s.reason = why
 	s.events.append("game over: %s" % why)
+
+
+## (scarred hexes, land hexes); land is every non-OCEAN hex.
+static func scar_land(s: GameState) -> Vector2i:
+	var out := Vector2i.ZERO
+	for c in s.map.terrain:
+		if s.map.terrain[c] != T.OCEAN:
+			out.y += 1
+			if s.map.surface[c] == MapData.Surface.SCARRED:
+				out.x += 1
+	return out
+
+
+## The number of scars that loses on this much land (SCAR_LOSE_PER * scars >= land).
+static func scar_limit(land: int) -> int:
+	return ceili(land / float(SCAR_LOSE_PER))
 
 
 ## A power's cost now: its base cost, plus REUSE_COST per use already this turn.
