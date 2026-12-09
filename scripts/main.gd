@@ -2,8 +2,10 @@ extends Node3D
 ## Sandbox (demo island: hover and select tiles) and, after N, game mode: a rules-engine game
 ## played with the card HUD (hud.gd) or keys 1-7, Backspace, Enter (design: research/design/rules-engine.md §5.6).
 ## Screenshot mode for automated checks: godot --path . -- --shot=/abs/out.png [--zoom=9]
-##   [--game=SEED] starts game mode on that seed; [--auto=N] then plays N turns (Gather, End turn);
+##   [--game=SEED] starts game mode on that seed; [--auto=N] then plays N turns (Awaken on the first
+##   two, then Gather; End turn), instantly;
 ##   [--arm=ID] then arms card ID; [--hover=ID] shows card ID enlarged;
+##   [--cast=ID] then plays card ID on its first legal target (the shot catches its effect);
 ##   [--end-turn] then starts an animated End turn (the shot catches it mid-playback).
 ## Perf check (windowed, not headless): godot --path . --disable-vsync -- --perf=33
 ##   fullscreen, average frame ms at farthest and closest zoom; exits 1 if over budget
@@ -16,6 +18,7 @@ const GameState = preload("res://scripts/game_state.gd")
 const Rules = preload("res://scripts/rules.gd")
 const MarkerView = preload("res://scripts/marker_view.gd")
 const Hud = preload("res://scripts/hud.gd")
+const EffectsView = preload("res://scripts/effects_view.gd")
 const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game"
 
 const RADIUS := 9
@@ -32,6 +35,7 @@ var _grid := true
 var game: Game  # null in the sandbox
 var markers := MarkerView.new()
 var hud := Hud.new()
+var effects := EffectsView.new()
 var _armed := ""  # the card waiting for a target hex ("" for none)
 var _right_from := Vector2.ZERO  # where the right button went down (a click, not a drag, cancels)
 var _speed := 0  # Hud.SPEEDS index: 1×, 2×, Instant
@@ -48,6 +52,8 @@ var _skip := false  # finish the settlers' turn at once
 func _ready() -> void:
 	add_child(markers)
 	add_child(hud)
+	add_child(effects)
+	effects.cam = cam
 	hud.played.connect(_card)
 	hud.end_turn.connect(_end_turn)
 	hud.undo.connect(_undo)
@@ -66,12 +72,19 @@ func _ready() -> void:
 			_start_game(a.trim_prefix("--game=").to_int())
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--auto=") and game != null:
-			for i in a.trim_prefix("--auto=").to_int():
-				_play({"type": "growth", "option": "gather"})
+			for i in a.trim_prefix("--auto=").to_int():  # instant: no flights or effects
+				game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
 				_end_turn_now()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--arm=") and game != null and a.trim_prefix("--arm=") in Hud.IDS:
 			_card(a.trim_prefix("--arm="))
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--cast=") and game != null and a.trim_prefix("--cast=") in Hud.IDS:
+			var act := Hud.action(a.trim_prefix("--cast="))
+			if not act.get("option", "") in Hud.INSTANT:
+				var ts := Rules.targets(game.state, act)
+				act.target = ts[0] if not ts.is_empty() else null
+			_play(act)
 	for a in OS.get_cmdline_user_args():
 		if a == "--end-turn" and game != null:
 			_play_settlers()  # not awaited: the shot is taken while it plays
@@ -128,10 +141,40 @@ func _start_game(seed: int) -> void:
 	_after()
 
 
+## Plays an action. It applies at once (HUD, markers, undo); the card then flies to its target and,
+## when it lands, the board changes and the effects play (Reduced motion: no flight, no delay).
 func _play(action: Dictionary) -> void:
-	if game.act(action):
-		_armed = ""
+	var before := game.state.clone()
+	if not game.act(action):
+		_after()
+		return
+	_armed = ""
+	var changed := game.changed.duplicate()
+	game.changed = []  # refreshed when the card lands
+	var fx := EffectsView.plan(before, game.state, action)
+	if _reduced:
+		_land(game, changed, fx, action)
+	else:
+		var c: Variant = action.get("target")
+		var to := hud.energy_point() if c == null else cam.unproject_position(EffectsView.ground(board.terrain, c))
+		hud.fly(action.get("option", action.get("id", "")), to)
+		var tw := create_tween()
+		tw.tween_interval(Hud.FLY_SECONDS)
+		tw.tween_callback(_land.bind(game, changed, fx, action))
 	_after()
+
+
+## The played card has landed: refresh what it changed (reading the live map, so an undo in between
+## still ends right) and play its effects.
+func _land(g: Game, changed: Array, fx: Array, action: Dictionary) -> void:
+	if g != game:
+		return  # a new game started meanwhile
+	for c in changed:
+		board.refresh(c, not _reduced)
+	for e in fx:
+		effects.play(e, board.terrain, _reduced)
+	if action.get("id") == "tremor" and not _reduced:
+		board.improvement_view.jolt(action.target)
 
 
 ## A card was clicked (or its key pressed): Gather and Awaken play at once, the rest wait for a hex.

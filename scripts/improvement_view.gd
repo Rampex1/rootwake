@@ -78,6 +78,17 @@ func refresh(c: Vector2i, animate := false) -> void:
 			n.create_tween().tween_method(_scale_about.bind(n, at), 0.01, 1.0, GROW_SECONDS).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
+## Tremor: hex c's buildings hop up and land back exactly where they were.
+func jolt(c: Vector2i) -> void:
+	var n: Node3D = nodes.get(c)
+	if n == null:
+		return
+	var y := n.position.y
+	var tw := n.create_tween()
+	tw.tween_property(n, "position:y", y + 0.08, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(n, "position:y", y, 0.25).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+
+
 ## Scales node by k about the point `at` (its children keep their place() transforms).
 static func _scale_about(k: float, node: Node3D, at: Vector3) -> void:
 	node.transform = Transform3D(Basis.from_scale(Vector3.ONE * k), at * (1.0 - k))

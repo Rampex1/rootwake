@@ -13,6 +13,7 @@ const S = MapData.Surface
 const CHUNK := 4.0     # chunk cell size in world units
 const SPREAD := 0.75   # props lie within this distance of the hex center
 const MIN_H := 0.02    # no props below this ground height (shoreline)
+const GROW_SECONDS := 0.35  # refresh(c, true): new plants grow in
 
 const F := "forest/"
 const N := "medieval/decoration/nature/"
@@ -31,6 +32,7 @@ const FAMILY := {
 var map: MapData
 var terrain  # TerrainMesh
 var rebuilds := {}  # chunk key -> rebuild count (test seam)
+var sprouts := {}  # Vector2i -> Node3D: stand-ins growing in before the hex's chunk is rebuilt
 var _chunk_hexes := {}  # chunk key -> Array[Vector2i]
 var _chunk_nodes := {}  # chunk key -> Node3D
 
@@ -38,9 +40,10 @@ var _chunk_nodes := {}  # chunk key -> Node3D
 func build(m: MapData, tm) -> void:
 	map = m
 	terrain = tm
-	for n in _chunk_nodes.values():
+	for n in _chunk_nodes.values() + sprouts.values():
 		n.free()
 	_chunk_nodes.clear()
+	sprouts.clear()
 	_chunk_hexes.clear()
 	rebuilds.clear()
 	for c in map.terrain:
@@ -49,10 +52,47 @@ func build(m: MapData, tm) -> void:
 		_build_chunk(k)
 
 
-func refresh(c: Vector2i) -> void:
+## With `animate`, hex c's new plants grow in as stand-ins (GROW_SECONDS); then its chunk is
+## rebuilt and they go. Until then the chunk still shows c as it was. An instant refresh cancels them.
+func refresh(c: Vector2i, animate := false) -> void:
+	if sprouts.has(c):
+		sprouts[c].free()  # its tween goes with it
+		sprouts.erase(c)
 	var k := chunk_of(c)
-	if _chunk_hexes.has(k):
+	if not _chunk_hexes.has(k):
+		return
+	var props := plan(map, terrain, c) if animate else []
+	if props.is_empty():
 		_build_chunk(k)
+		return
+	var holder := Node3D.new()
+	holder.name = "Sprout_%d_%d" % [c.x, c.y]
+	add_child(holder)
+	sprouts[c] = holder
+	var tw := holder.create_tween().set_parallel()
+	for p in props:
+		var mm := MultiMesh.new()  # one instance, so the plant keeps its colour jitter
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true  # before instance_count
+		mm.mesh = Assets.model_mesh(p.model)
+		mm.instance_count = 1
+		mm.set_instance_color(0, p.color)
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _casts_shadow(p.model) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.transform = p.xform
+		var full := mmi.scale
+		mmi.scale = full * 0.01
+		holder.add_child(mmi)
+		tw.tween_property(mmi, "scale", full, GROW_SECONDS).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.chain().tween_callback(_sprouted.bind(c, holder))
+
+
+func _sprouted(c: Vector2i, holder: Node3D) -> void:
+	if sprouts.get(c) == holder:
+		sprouts.erase(c)
+		_build_chunk(chunk_of(c))
+	holder.queue_free()
 
 
 static func chunk_of(c: Vector2i) -> Vector2i:

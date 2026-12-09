@@ -22,6 +22,8 @@ const ZOOM_LEFT := 324.0  # the enlarged card stays right of the status panel
 const STEP_TITLES := ["Towns act", "Fields wear out", "Scars spread", "Towns recover", "Ships land",
 	"The island decides", "New plans"]  # Rules.settle's steps, 1-based
 const SPEEDS := ["1×", "2×", "Instant"]
+const FLY_SECONDS := 0.3  # a played card's flight from the hand to its target
+const FLY_END := 0.12  # the flying card's scale when it lands
 const FLAVOR := {
 	"gather": "“Every leaf remembers the light.”",
 	"awaken": "“The old wood opens its eyes.”",
@@ -283,6 +285,33 @@ func show_game(g) -> void:
 	_log.text = "[color=#a9a391]EVENTS[/color]\n" + ("\n".join(ev) if not ev.is_empty() else "[i]nothing yet[/i]")
 	if _hovered != "":
 		hover(_hovered)
+
+
+## A copy of card id's face flies from its hand slot to `to` (screen), shrinking and fading, then
+## frees itself. Never blocks input.
+func fly(id: String, to: Vector2, seconds := FLY_SECONDS) -> Control:
+	var c := Control.new()
+	c.size = FACE
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_build_face(c, id)
+	if _state != null:
+		_fill(c, card(_state, id))
+	var from: Button = cards[id]
+	c.position = from.global_position if from.is_inside_tree() else Vector2.ZERO
+	c.scale = Vector2.ONE * HAND_SCALE
+	add_child(c)
+	var tw := c.create_tween().set_parallel()
+	tw.tween_property(c, "position", to - FACE * FLY_END / 2.0, seconds).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(c, "scale", Vector2.ONE * FLY_END, seconds).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(c, "modulate:a", 0.0, seconds * 0.4).set_delay(seconds * 0.6)
+	tw.chain().tween_callback(c.queue_free)
+	return c
+
+
+## Where Gather and Awaken fly to: the energy line of the status panel.
+func energy_point() -> Vector2:
+	var r := _status.get_global_rect()
+	return r.position + Vector2(minf(70.0, r.size.x * 0.5), minf(78.0, r.size.y * 0.5))
 
 
 ## Shows the playback settings without emitting settings_changed.

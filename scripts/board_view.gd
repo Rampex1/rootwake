@@ -102,7 +102,7 @@ func refresh(c: Vector2i, animate := false) -> void:
 	if absi(c.x) <= LAYER_RADIUS and absi(c.y) <= LAYER_RADIUS:
 		_write_layer(c)
 		_layers_tex.update(surface_image)
-	scatter.refresh(c)
+	scatter.refresh(c, animate)
 	improvement_view.refresh(c, animate)
 
 
