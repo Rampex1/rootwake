@@ -221,7 +221,11 @@ func _init() -> void:
 	_test_g5(board)
 	_test_action_bar()
 	_test_action_bar_review(board)
+	_finish(board)  # awaits tweens and frames, so it ends the run itself
 
+
+func _finish(board) -> void:
+	await _test_settler_playback(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -715,3 +719,183 @@ func _test_action_bar_review(board) -> void:
 	m.show_targets(hexes, board.terrain)
 	check(m.get_child_count() == 3, "show_targets adds a ring per hex (got %d)" % m.get_child_count())
 	m.free()
+
+
+# --- Settler playback: the HUD during a step-by-step End turn, its settings, animated refresh ---
+
+const SP_SPEEDS := ["Speed: 1×", "Speed: 2×", "Speed: Instant"]
+
+
+func _test_settler_playback(board) -> void:
+	var H: Variant = _ab_hud()
+	if H != null:
+		_sp_hud_resolving(H)
+		_sp_hud_settings(H)
+	await _sp_animate(board)
+
+
+## Game.begin_end_turn / next_step / resolving / step all exist (by name: this file compiles before they do).
+func _sp_game_ok() -> bool:
+	var g := Game.new()
+	g.start(7)
+	var ok: bool = g.has_method("begin_end_turn") and g.has_method("next_step") and g.get("resolving") is bool and g.get("step") is int
+	check(ok, "Game has begin_end_turn, next_step, resolving and step")
+	return ok
+
+
+# 1. mid-resolution: every card and both buttons disabled, the banner names the step; afterwards as before
+func _sp_hud_resolving(H: Variant) -> void:
+	var titles: Variant = (H as Script).get_script_constant_map().get("STEP_TITLES")
+	check(titles == ["Towns act", "Fields wear out", "Scars spread", "Towns recover", "Ships land", "The island decides", "New plans"],
+		"Hud.STEP_TITLES (got %s)" % [titles])
+	if not titles is Array or titles.size() != 7 or not _sp_game_ok():
+		return
+	var g := Game.new()
+	g.start(7)
+	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
+	var hud: Variant = H.new()
+	hud.set_armed("")
+	check(g.call("begin_end_turn"), "fixture: begin_end_turn")
+	var seen := []
+	for _i in 10:
+		var r: Dictionary = g.call("next_step")
+		if r.is_empty() or not g.get("resolving"):
+			break
+		var st: int = g.get("step")
+		seen.append(st)
+		hud.show_game(g)
+		for id in AB_IDS:
+			check(hud.cards[id].disabled, "step %d: card %s disabled" % [st, id])
+		check(hud.end_button.disabled and hud.undo_button.disabled, "step %d: End turn and Undo disabled" % st)
+		check(hud._banner.visible, "step %d: the banner shows" % st)
+		check("Settlers' turn" in hud._banner.text, "step %d: the banner says Settlers' turn (got '%s')" % [st, hud._banner.text])
+		check(titles[st - 1] in hud._banner.text, "step %d: the banner names '%s' (got '%s')" % [st, titles[st - 1], hud._banner.text])
+	check(seen == [1, 2, 3, 4, 5, 6], "fixture: the HUD was shown at steps 1-6 while resolving (got %s)" % [seen])
+	check(not g.get("resolving"), "fixture: the turn finished")
+	hud.show_game(g)
+	_ab_synced(H, hud, g.state, "after the settlers' turn")
+	check(hud.end_button.disabled and hud.undo_button.disabled, "after the settlers' turn: GROWTH, empty log: End turn and Undo disabled")
+	check(not hud._banner.visible, "after the settlers' turn: the banner is hidden")
+	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather on the next turn")
+	hud.show_game(g)
+	check(not hud.end_button.disabled and not hud.undo_button.disabled, "the next turn's play: End turn and Undo enabled again")
+	_ab_synced(H, hud, g.state, "the next turn's play")
+	hud.free()
+
+
+# 2. settings: the speed button cycles 1×, 2×, Instant; reduced motion; show_settings doesn't emit
+func _sp_hud_settings(H: Variant) -> void:
+	var hud: Variant = H.new()
+	check(hud.get("speed_button") is Button, "Hud.speed_button is a Button")
+	check(hud.get("motion_check") is CheckButton, "Hud.motion_check is a CheckButton")
+	check(hud.has_signal("settings_changed"), "Hud has signal settings_changed")
+	check(hud.has_method("show_settings"), "Hud.show_settings exists")
+	if not (hud.get("speed_button") is Button and hud.get("motion_check") is CheckButton and hud.has_signal("settings_changed") \
+			and hud.has_method("show_settings")):
+		hud.free()
+		return
+	var sb: Button = hud.speed_button
+	var mc: CheckButton = hud.motion_check
+	check(sb.text == SP_SPEEDS[0], "speed starts at '%s' (got '%s')" % [SP_SPEEDS[0], sb.text])
+	check(not mc.button_pressed, "reduced motion starts off")
+	check("Reduced motion" in mc.text, "motion_check reads 'Reduced motion' (got '%s')" % mc.text)
+	var got := []
+	hud.settings_changed.connect(func(speed, reduced): got.append([speed, reduced]))
+	for want in [1, 2, 0]:
+		got.clear()
+		sb.pressed.emit()
+		check(sb.text == SP_SPEEDS[want], "press: '%s' (got '%s')" % [SP_SPEEDS[want], sb.text])
+		check(got == [[want, false]], "press: settings_changed(%d, false) once (got %s)" % [want, got])
+	got.clear()
+	mc.button_pressed = true
+	check(got == [[0, true]], "reduced motion on: settings_changed(0, true) once (got %s)" % [got])
+	got.clear()
+	mc.button_pressed = false
+	check(got == [[0, false]], "reduced motion off: settings_changed(0, false) once (got %s)" % [got])
+	got.clear()
+	hud.show_settings(2, true)
+	check(sb.text == SP_SPEEDS[2], "show_settings(2, true): '%s' (got '%s')" % [SP_SPEEDS[2], sb.text])
+	check(mc.button_pressed, "show_settings(2, true): reduced motion on")
+	check(got.is_empty(), "show_settings doesn't emit settings_changed (got %s)" % [got])
+	sb.pressed.emit()
+	check(sb.text == SP_SPEEDS[0] and got == [[0, true]], "a press after show_settings(2, true) cycles from Instant: settings_changed(0, true) (got '%s', %s)" % [sb.text, got])
+	got.clear()
+	hud.show_settings(0, false)
+	check(sb.text == SP_SPEEDS[0] and not mc.button_pressed and got.is_empty(), "show_settings(0, false): 1×, motion off, no emit")
+	hud.free()
+
+
+## Runs every live tween to its end (this script is the SceneTree).
+func _sp_finish_tweens() -> void:
+	for tw in get_processed_tweens():
+		tw.custom_step(10.0)
+
+
+func _sp_small(n: Node3D) -> bool:
+	return n.scale.x < 0.1 and n.scale.y < 0.1 and n.scale.z < 0.1
+
+
+# 3. improvement_view.refresh(c, animate): new buildings grow from nothing, old ones leave on a tween
+func _sp_animate(board) -> void:
+	var iv = board.improvement_view
+	var ok: bool = board.get_method_argument_count("refresh") == 2 and iv.get_method_argument_count("refresh") == 2
+	check(ok, "BoardView.refresh and ImprovementView.refresh take (c, animate)")
+	if not ok:
+		return
+	var m := MapData.generate(7, 9, false)
+	board.build(m)
+	await process_frame  # the tree (root included) is only live once the main loop runs
+	root.add_child(board)  # tweens only run inside the tree
+	check(board.is_inside_tree(), "fixture: the board is inside the tree")
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var hexes := keys.filter(func(h): return m.terrain[h] == T.MEADOW and not m.improvements.has(h))
+	var c: Vector2i = hexes[0]
+	var village := func(state: int): m.set_improvement(c, MapData.Improvement.new(MapData.Kind.VILLAGE, state))
+
+	# instant (no animate): as before
+	village.call(MapData.State.COMPLETE)
+	board.refresh(c)
+	var n0: Node3D = iv.nodes.get(c)
+	check(n0 != null and n0.scale.is_equal_approx(Vector3.ONE), "refresh(c): the new node is at scale 1 at once")
+	m.clear_improvement(c, MapData.Surface.NATURAL)
+	board.refresh(c)
+	check(not iv.nodes.has(c), "refresh(c) after removal: no node for c")
+	check(not is_instance_valid(n0), "refresh(c) after removal: the old node is freed at once")
+
+	# animated add: grows from < 0.1 to 1
+	village.call(MapData.State.COMPLETE)
+	board.refresh(c, true)
+	var n1: Node3D = iv.nodes.get(c)
+	check(n1 != null, "refresh(c, true): a node for the new improvement")
+	if n1 == null:
+		root.remove_child(board)
+		return
+	check(_sp_small(n1), "refresh(c, true): the new node starts small (scale %s)" % n1.scale)
+	_sp_finish_tweens()
+	check(n1.scale.is_equal_approx(Vector3.ONE), "refresh(c, true): the new node reaches scale 1 (scale %s)" % n1.scale)
+
+	# animated replace: the new node grows, the old one stays a child until its tween ends
+	village.call(MapData.State.RUINED)
+	board.refresh(c, true)
+	var n2: Node3D = iv.nodes.get(c)
+	check(n2 != null and n2 != n1, "replace: a new node for c")
+	check(is_instance_valid(n1) and n1.get_parent() == iv, "replace: the old node is still a child")
+	check(not n1 in iv.nodes.values(), "replace: the old node is no longer in nodes")
+	if n2 != null:
+		check(_sp_small(n2), "replace: the new node starts small (scale %s)" % n2.scale)
+	_sp_finish_tweens()
+	await process_frame
+	check(not is_instance_valid(n1), "replace: the old node is freed once its tween ends")
+	if n2 != null:
+		check(is_instance_valid(n2) and n2.scale.is_equal_approx(Vector3.ONE), "replace: the new node reaches scale 1")
+
+	# animated removal
+	m.clear_improvement(c, MapData.Surface.NATURAL)
+	board.refresh(c, true)
+	check(not iv.nodes.has(c), "remove: c is no longer in nodes")
+	check(n2 != null and is_instance_valid(n2) and n2.get_parent() == iv, "remove: the old node is still a child right after")
+	_sp_finish_tweens()
+	await process_frame
+	check(n2 == null or not is_instance_valid(n2), "remove: the old node is freed once its tween ends")
+	root.remove_child(board)

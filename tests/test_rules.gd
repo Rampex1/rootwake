@@ -543,6 +543,7 @@ func _init() -> void:
 	_test_g4()
 	_test_g5()
 	_test_action_bar()
+	_test_settler_playback()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2677,3 +2678,382 @@ func _ab_pure() -> void:
 		_targets(s, a)
 		check(s.digest() == d and _snap(s) == snap, "targets leaves the state unchanged (%s)" % [a0])
 		check(a == a0 and not a.has("target"), "targets leaves the action unchanged, no target added (%s)" % [a0])
+
+
+# --- Settler playback: Rules.settle (one step of the settlers phase) and Game.begin_end_turn /
+# next_step (End turn one step at a time; the result equals end_turn's) ---
+
+const SP_MOVING := "the settlers are still moving"
+
+
+func _test_settler_playback() -> void:
+	if _sp_rules_ok():
+		_sp_consts()
+		_sp_no_clear()
+		_sp_steps_split()
+		_sp_rules_over()
+		_sp_rules_real_maps()
+	if _sp_game_ok():
+		_sp_game_idle()
+		_sp_game_refusals()
+		_sp_game_guards()
+		_sp_game_real_maps()
+
+
+func _sp_rules_ok() -> bool:
+	var ok := _ab_rules().get_script_method_list().any(func(m): return m.name == "settle")
+	check(ok, "Rules.settle exists")
+	var n: Variant = _ab_rules().get_script_constant_map().get("SETTLER_STEPS")
+	check(n != null, "Rules.SETTLER_STEPS exists")
+	return ok and n != null
+
+
+func _sp_game_ok() -> bool:
+	var g: Game = Game.new()
+	g.start(0)
+	var ok := true
+	for m in ["begin_end_turn", "next_step"]:
+		check(g.has_method(m), "Game.%s exists" % m)
+		ok = ok and g.has_method(m)
+	check(g.get("resolving") is bool, "Game.resolving exists and is a bool")
+	check(g.get("step") is int, "Game.step exists and is an int")
+	return ok and g.get("resolving") is bool and g.get("step") is int
+
+
+## Rules.settle and Game's new members, by name so this file compiles before they exist.
+func _settle(s: GameState, step: int) -> void:
+	_ab_rules().call("settle", s, step)
+
+
+func _sp_steps() -> int:
+	return _ab_rules().get_script_constant_map().get("SETTLER_STEPS", 7)
+
+
+func _sp_begin(g: Game) -> bool:
+	return g.call("begin_end_turn")
+
+
+func _sp_next(g: Game) -> Dictionary:
+	return g.call("next_step")
+
+
+func _sp_resolving(g: Game) -> bool:
+	return g.get("resolving") == true
+
+
+## The settlers phase by hand: clear events, then settle 1..SETTLER_STEPS, stopping once OVER.
+## Returns the steps applied.
+func _sp_stepwise(b: GameState) -> Array:
+	var done := []
+	b.events.clear()
+	for i in range(1, _sp_steps() + 1):
+		_settle(b, i)
+		done.append(i)
+		if b.phase == GameState.Phase.OVER:
+			break
+	return done
+
+
+## Hexes whose surface or improvement value differs between `before` (_g5_vals) and m, as a set.
+func _sp_diff(before: Array, m: MapData) -> Dictionary:
+	var surf: Dictionary = before[0]
+	var imps: Dictionary = before[1]
+	var now := _imp_vals(m)
+	var out := {}
+	for c in surf.keys() + m.surface.keys() + imps.keys() + now.keys():
+		if surf.get(c) != m.surface.get(c) or imps.get(c) != now.get(c):
+			out[c] = true
+	return out
+
+
+## One turn of the scripted bot (as _g3_play): Awaken while the draft lasts, else Spread on the first
+## legal hex in (q, r) order, else Gather; then each owned power, sorted, on its first legal hex.
+func _sp_play_turn(g: Game, keys: Array) -> void:
+	var growth := _gather()
+	if not g.state.draft.is_empty():
+		growth = _awaken()
+	else:
+		for c in keys:
+			if Rules.legal(g.state, _spread(c)) == "":
+				growth = _spread(c)
+				break
+	check(g.act(growth), "bot: growth %s" % [growth])
+	var ids: Array = g.state.powers.duplicate()
+	ids.sort()
+	for id in ids:
+		for c in keys:
+			if g.state.phase != GameState.Phase.POWERS:
+				return
+			var a := _pw(id, c)
+			if Rules.legal(g.state, a) == "":
+				g.act(a)
+				break
+
+
+# 0. the step count
+func _sp_consts() -> void:
+	check(_ab_rules().get_script_constant_map().get("SETTLER_STEPS") == 7, "Rules.SETTLER_STEPS == 7")
+
+
+# 1. settle does not clear the events
+func _sp_no_clear() -> void:
+	var s := _g5_turn_map()
+	s.events.assign(["earlier"])
+	_settle(s, 1)
+	check(s.events.size() > 1 and s.events[0] == "earlier", "settle(s, 1) appends to the events, keeps earlier ones (got %s)" % [s.events])
+
+
+# 2. each step does its own part only: towns act, overwork, spread, ..., next turn
+func _sp_steps_split() -> void:
+	var s := _g5_turn_map()
+	s.events.clear()
+	_settle(s, 1)
+	check(_has_imp(s, Vector2i(1, 0), MapData.Kind.FARM) and _has_imp(s, Vector2i(5, -5), MapData.Kind.LUMBER_CAMP),
+		"step 1: the towns farm (1, 0) and clear (5, -5)")
+	check(s.map.surface[Vector2i(-1, 0)] != MapData.Surface.SCARRED, "step 1: the overworked farm is not scarred yet")
+	check(s.map.surface[Vector2i(5, 0)] != MapData.Surface.SCARRED, "step 1: the scar has not spread yet")
+	_settle(s, 2)
+	check(s.map.surface[Vector2i(-1, 0)] == MapData.Surface.SCARRED, "step 2: the overworked farm scars")
+	check(s.map.surface[Vector2i(5, 0)] != MapData.Surface.SCARRED, "step 2: the scar has not spread yet")
+	_settle(s, 3)
+	check(s.map.surface[Vector2i(5, 0)] == MapData.Surface.SCARRED, "step 3: the scar spreads to (5, 0)")
+	for i in range(4, 7):
+		_settle(s, i)
+		check(s.turn == 1 and s.phase == GameState.Phase.POWERS, "step %d: still turn 1, POWERS" % i)
+	_settle(s, 7)
+	check(s.turn == 2 and s.phase == GameState.Phase.GROWTH, "step 7: turn 2, GROWTH")
+	var whole := _g5_turn_map()
+	Rules.resolve_settlers(whole)
+	check(s.digest() == whole.digest() and s.events == whole.events, "steps 1-7 one by one == resolve_settlers")
+
+
+# 3. a turn lost at step 6 skips step 7
+func _sp_rules_over() -> void:
+	var late := _tiny({HOME: MEADOW, Vector2i(3, 0): FOREST})
+	Rules.new_town(late, HOME)
+	late.roots[Vector2i(3, 0)] = true
+	late.turn = Rules.LAST_TURN
+	late.phase = GameState.Phase.POWERS
+	var torn := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+	Rules.new_town(torn, HOME)
+	torn.roots[Vector2i(1, 0)] = true
+	_set_intent(torn, 0, Rules.FARM, Vector2i(1, 0))
+	torn.phase = GameState.Phase.POWERS
+	torn.energy = 4
+	for pair in [["turn 12 with a live town", late], ["the last root torn", torn]]:
+		var label: String = pair[0]
+		var s: GameState = pair[1]
+		var a := s.clone()
+		var b := s.clone()
+		Rules.resolve_settlers(a)
+		var done := _sp_stepwise(b)
+		check(a.phase == GameState.Phase.OVER and a.result == GameState.Result.LOSE, "fixture (%s): resolve_settlers loses" % label)
+		check(done == [1, 2, 3, 4, 5, 6], "%s: OVER after step 6 (steps %s)" % [label, done])
+		check(b.phase == GameState.Phase.OVER and b.result == GameState.Result.LOSE, "%s: stepwise loses" % label)
+		check(b.turn == s.turn and b.energy == s.energy, "%s: step 7 skipped: turn %d, energy %d unchanged" % [label, s.turn, s.energy])
+		check(a.digest() == b.digest() and _snap(a) == _snap(b), "%s: stepwise == resolve_settlers" % label)
+		check(a.events == b.events, "%s: same events" % label)
+
+
+# 4. real maps: before every End turn of bot play, resolve_settlers == settle 1..7 on a clone
+func _sp_rules_real_maps() -> void:
+	var turns := 0
+	var overs := 0
+	for sd in 8:
+		var g: Game = Game.new()
+		g.start(sd)
+		var keys: Array = g.state.map.terrain.keys()
+		keys.sort()
+		for _t in 15:
+			if g.state.phase == GameState.Phase.OVER:
+				break
+			_sp_play_turn(g, keys)
+			if g.state.phase != GameState.Phase.POWERS:
+				break
+			var a := g.state.clone()
+			var b := g.state.clone()
+			Rules.resolve_settlers(a)
+			var t0: int = b.turn
+			b.events.clear()
+			var done := []
+			for i in range(1, _sp_steps() + 1):
+				_settle(b, i)
+				done.append(i)
+				if i < 7:
+					check(b.turn == t0, "seed %d turn %d: step %d keeps the turn" % [sd, t0, i])
+				if b.phase == GameState.Phase.OVER:
+					break
+			var label := "seed %d turn %d" % [sd, t0]
+			check(a.digest() == b.digest(), "%s: stepwise digest == resolve_settlers" % label)
+			check(_snap(a) == _snap(b), "%s: stepwise fields == resolve_settlers" % label)
+			check(a.events == b.events, "%s: stepwise events == resolve_settlers" % label)
+			if b.phase == GameState.Phase.OVER:
+				overs += 1
+				check(done == [1, 2, 3, 4, 5, 6] and b.turn == t0, "%s: game over stops after step 6 (steps %s)" % [label, done])
+			else:
+				check(done == [1, 2, 3, 4, 5, 6, 7] and b.turn == t0 + 1, "%s: 7 steps, next turn (steps %s)" % [label, done])
+			turns += 1
+			g.end_turn()
+	check(turns >= 40, "real maps: compared at least 40 turns (got %d)" % turns)
+	check(overs >= 1, "real maps: at least one game ends in the settlers phase (got %d)" % overs)
+
+
+# 5. next_step when not resolving: {}
+func _sp_game_idle() -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	check(not _sp_resolving(g), "a new game is not resolving")
+	check(g.get("step") == 0, "a new game: step 0")
+	check(_sp_next(g).is_empty(), "next_step on a new game: {}")
+	check(g.act(_gather()), "fixture: gather")
+	var d: int = g.state.digest()
+	check(_sp_next(g).is_empty(), "next_step in POWERS before begin_end_turn: {}")
+	check(g.state.digest() == d, "an idle next_step changes nothing")
+
+
+# 6. begin_end_turn refuses as end_turn does
+func _sp_game_refusals() -> void:
+	var g: Game = Game.new()
+	g.start(7)
+	var d: int = g.state.digest()
+	check(not _sp_begin(g), "begin_end_turn in GROWTH: false")
+	check(g.refusal == "choose growth first", "begin_end_turn in GROWTH: 'choose growth first' (got '%s')" % g.refusal)
+	check(not _sp_resolving(g) and g.state.digest() == d, "begin_end_turn in GROWTH: not resolving, nothing changes")
+	var o: Game = Game.new()
+	o.start(7)
+	o.state.phase = GameState.Phase.OVER
+	o.snapshot = o.state.clone()
+	check(not _sp_begin(o), "begin_end_turn when OVER: false")
+	check(o.refusal == "the game is over", "begin_end_turn when OVER: 'the game is over' (got '%s')" % o.refusal)
+	check(not _sp_resolving(o), "begin_end_turn when OVER: not resolving")
+	check(_sp_next(o).is_empty(), "next_step after a refused begin: {}")
+
+
+# 7. while resolving, nothing else moves; the turn then finishes as end_turn's would
+func _sp_game_guards() -> void:
+	var s := _g5_turn_map()
+	s.phase = GameState.Phase.GROWTH
+	var g: Game = _g3_game(s)
+	var twin: Game = _g3_game(s)
+	check(g.act(_gather()) and twin.act(_gather()), "fixture: gather (the log is not empty)")
+	g.preview()
+	check(_sp_begin(g), "begin_end_turn in POWERS: true")
+	check(_sp_resolving(g), "begin_end_turn: resolving")
+	check(g.get("step") == 0, "begin_end_turn: step 0")
+	check(g.state.events.is_empty(), "begin_end_turn: events cleared")
+	check(g.refusal == "", "begin_end_turn: no refusal")
+	var r := _sp_next(g)
+	check(r.get("step") == 1 and g.get("step") == 1, "the first next_step is step 1 (got %s)" % [r.get("step")])
+	check(_sp_resolving(g), "after step 1: still resolving")
+	var d: int = g.state.digest()
+	var sd: int = g.snapshot.digest()
+	var e: int = g.state.energy
+	check(not g.act(_pw("tremor", HOME)), "resolving: act(tremor) refused")
+	check(g.refusal == SP_MOVING, "resolving: act refusal '%s' (got '%s')" % [SP_MOVING, g.refusal])
+	check(not g.act(_gather()) and g.refusal == SP_MOVING, "resolving: act(gather) refused the same")
+	check(g.state.digest() == d and g.log.size() == 1, "resolving: refused acts change nothing")
+	check(not g.end_turn(), "resolving: end_turn refused")
+	check(g.refusal == SP_MOVING, "resolving: end_turn refusal '%s' (got '%s')" % [SP_MOVING, g.refusal])
+	check(g.state.digest() == d and _sp_resolving(g), "resolving: a refused end_turn changes nothing")
+	check(not g.undo(), "resolving: undo false")
+	check(g.state.digest() == d and g.log.size() == 1, "resolving: a refused undo changes nothing")
+	g.add_energy(5)
+	check(g.state.energy == e and g.state.digest() == d and g.snapshot.digest() == sd, "resolving: add_energy changes nothing")
+	check(not _sp_begin(g), "resolving: begin_end_turn false")
+	check(g.get("step") == 1 and _sp_resolving(g) and g.state.digest() == d, "resolving: a refused begin changes nothing")
+	var steps := [1]
+	for _i in 10:
+		var q := _sp_next(g)
+		if q.is_empty():
+			break
+		steps.append(q.get("step"))
+	check(steps == [1, 2, 3, 4, 5, 6, 7], "the refused calls don't disturb the steps (got %s)" % [steps])
+	check(twin.end_turn(), "fixture: twin end_turn")
+	check(g.state.digest() == twin.state.digest(), "after the refused calls the turn ends as end_turn's")
+	check(not _sp_resolving(g) and g.log.is_empty() and g.refusal == "", "finished: not resolving, log empty, no refusal")
+	check(g.act(_gather()), "finished: act works again")
+
+
+# 8. real maps: twin games, one end_turn, one begin_end_turn + next_step until {}
+func _sp_game_real_maps() -> void:
+	var turns := 0
+	var overs := 0
+	var changing := 0
+	for sd in 8:
+		var g1: Game = Game.new()
+		var g2: Game = Game.new()
+		g1.start(sd)
+		g2.start(sd)
+		var keys: Array = g1.state.map.terrain.keys()
+		keys.sort()
+		for _t in 15:
+			if g1.state.phase == GameState.Phase.OVER:
+				break
+			_sp_play_turn(g1, keys)
+			for a in g1.log:
+				check(g2.act(a), "seed %d: twin replays %s" % [sd, a])
+			if g1.state.phase != GameState.Phase.POWERS:
+				break
+			var label := "seed %d turn %d" % [sd, g1.state.turn]
+			check(g2.state.digest() == g1.state.digest(), "%s: twins equal before End turn" % label)
+			g2.preview()  # cached, so finishing must drop it
+			var start := _g5_vals(g2.state.map)
+			check(g1.end_turn(), "%s: end_turn" % label)
+			check(_sp_begin(g2), "%s: begin_end_turn" % label)
+			check(_sp_resolving(g2) and g2.get("step") == 0 and g2.state.events.is_empty(), "%s: begin: resolving, step 0, events cleared" % label)
+			var steps := []
+			var events: Array[String] = []
+			var union := {}
+			for _i in 10:
+				var before := _g5_vals(g2.state.map)
+				var n_ev: int = g2.state.events.size()
+				var r := _sp_next(g2)
+				if r.is_empty():
+					break
+				var st: Variant = r.get("step")
+				steps.append(st)
+				var sl := "%s step %s" % [label, st]
+				check(g2.get("step") == st, "%s: Game.step == the step returned" % sl)
+				check(r.get("events") is Array and r.get("hexes") is Array and r.get("changed") is Array, "%s: events, hexes, changed are Arrays" % sl)
+				if not (r.get("events") is Array and r.get("hexes") is Array and r.get("changed") is Array):
+					break
+				var ev: Array = r.events
+				check(ev == g2.state.events.slice(n_ev), "%s: events are the lines this step logged (got %s)" % [sl, ev])
+				events.append_array(ev)
+				var hx: Array = r.hexes
+				var want := _sp_diff(before, g2.state.map)
+				var hset := {}
+				for c in hx:
+					hset[c] = true
+					union[c] = true
+				check(hset.size() == hx.size() and hset.keys().all(func(c): return want.has(c)) and want.keys().all(func(c): return hset.has(c)),
+					"%s: hexes are exactly the hexes this step changed (got %s, want %s)" % [sl, hx, want.keys()])
+				var ch: Array = r.changed
+				check(hx.all(func(c): return c in ch), "%s: hexes within changed" % sl)
+				var wch := _g5_expected(before, g2.state.map)
+				check(_g5_eq(ch, wch), "%s: changed = hexes + complete farms within 2, sorted (got %s, want %s)" % [sl, ch, wch])
+			var over := g2.state.phase == GameState.Phase.OVER
+			var last := 6 if over else 7
+			check(steps == range(1, last + 1), "%s: steps 1..%d in order (got %s)" % [label, last, steps])
+			check(not _sp_resolving(g2), "%s: finished: not resolving" % label)
+			check(_sp_next(g2).is_empty(), "%s: next_step after the turn: {}" % label)
+			check(g2.state.digest() == g1.state.digest(), "%s: stepwise digest == end_turn's" % label)
+			check(g2.state.events == g1.state.events, "%s: stepwise state events == end_turn's" % label)
+			check(events == g1.state.events, "%s: per-step events joined == end_turn's events" % label)
+			check(_g5_eq(_g5_changed(g2), _g5_changed(g1)), "%s: Game.changed == end_turn's (got %s, want %s)" % [label, _g5_changed(g2), _g5_changed(g1)])
+			check(g2.snapshot.digest() == g1.snapshot.digest() and g2.snapshot.digest() == g2.state.digest(), "%s: snapshot = the new state" % label)
+			check(g2.log.is_empty() and g2.refusal == "", "%s: log cleared, no refusal" % label)
+			var turn_diff := _sp_diff(start, g2.state.map)
+			check(turn_diff.keys().all(func(c): return union.has(c)), "%s: the steps' hexes cover every hex the turn changed" % label)
+			if not turn_diff.is_empty():
+				changing += 1
+			if not over:
+				var fresh := g2.state.clone()
+				Rules.resolve_settlers(fresh)
+				check(g2.preview().digest() == fresh.digest(), "%s: finishing drops the old preview" % label)
+			else:
+				overs += 1
+			turns += 1
+	check(turns >= 40, "twin games: compared at least 40 turns (got %d)" % turns)
+	check(overs >= 1, "twin games: at least one turn ends the game at step 6 (got %d)" % overs)
+	check(changing >= 5, "twin games: at least 5 turns change the map (got %d)" % changing)
