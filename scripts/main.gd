@@ -58,9 +58,11 @@ func _ready() -> void:
 				_play({"type": "growth", "option": "gather"})
 				_end_turn()
 	for a in OS.get_cmdline_user_args():
-		if a.begins_with("--arm=") and game != null:
+		if a.begins_with("--arm=") and game != null and a.trim_prefix("--arm=") in Hud.IDS:
 			_card(a.trim_prefix("--arm="))
-		elif a.begins_with("--hover=") and game != null:
+	await get_tree().process_frame  # the hand's layout, so a hovered card's zoom sits above it
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--hover=") and game != null and a.trim_prefix("--hover=") in Hud.IDS:
 			hud.hover(a.trim_prefix("--hover="))
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--zoom="):
@@ -119,21 +121,18 @@ func _play(action: Dictionary) -> void:
 
 ## A card was clicked (or its key pressed): Gather and Awaken play at once, the rest wait for a hex.
 func _card(id: String) -> void:
-	var c := Hud.card(game.state, id)
-	if not c.usable:
-		game.refusal = c.reason
-	elif id in ["gather", "awaken"]:
-		_play(Hud.action(id))
-		return
+	var r := Hud.click(game.state, _armed, id)
+	game.refusal = r.refusal
+	_armed = r.armed
+	if r.play != null:
+		_play(r.play)
 	else:
-		game.refusal = ""
-		_armed = "" if _armed == id else id
-	_after()
+		_after()
 
 
 func _end_turn() -> void:
-	game.end_turn()
-	_armed = ""
+	if game.end_turn():
+		_armed = ""
 	_after()
 
 
@@ -246,7 +245,7 @@ func _key(k: Key) -> void:
 		return
 	match k:
 		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7:
-			_card(Hud.IDS[k - KEY_1])
+			_card(Hud.for_key(k))
 		KEY_ESCAPE:
 			_disarm()
 		KEY_BACKSPACE:

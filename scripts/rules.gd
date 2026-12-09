@@ -33,6 +33,7 @@ const POWERS := {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost"
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
 const OVERGROW_DAMAGE := 1
+const NEED_TARGET := "target a hex on the map"  # legal's first refusal that depends on the target (hud.gd relies on it)
 
 
 static func new_game(seed: int) -> GameState:
@@ -346,7 +347,7 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	if cost(s, id) > s.energy:
 		return "not enough energy"
 	if not c is Vector2i or not m.terrain.has(c):
-		return "target a hex on the map"
+		return NEED_TARGET
 	if not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
 		return "out of range: target a hex within %d of a root" % RANGE
 	match id:

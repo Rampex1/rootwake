@@ -220,6 +220,7 @@ func _init() -> void:
 
 	_test_g5(board)
 	_test_action_bar()
+	_test_action_bar_review(board)
 
 	board.free()
 	print("view tests: %d failure(s)" % fails)
@@ -648,3 +649,69 @@ func _ab_view(H: Variant) -> void:
 	hud.undo_button.pressed.emit()
 	check(undos[0] == 1 and ends[0] == 1, "pressing Undo emits undo once")
 	hud.free()
+
+
+# --- Action bar review: click handling, keys, hover/arm visuals, status lines, rings ---
+
+const MarkerView = preload("res://scripts/marker_view.gd")
+
+
+func _test_action_bar_review(board) -> void:
+	var H = load(HUD_PATH)
+	var g := Game.new()
+	g.start(7)
+	var s: GameState = g.state
+	# click: instant cards play, the rest arm / toggle, refused cards keep the armed card
+	var r: Dictionary = H.click(s, "", "gather")
+	check(r.play == {"type": "growth", "option": "gather"} and r.armed == "" and r.refusal == "", "click gather plays it (%s)" % [r])
+	r = H.click(s, "", "spread")
+	check(r.play == null and r.armed == "spread" and r.refusal == "", "click spread arms it")
+	r = H.click(s, "spread", "spread")
+	check(r.play == null and r.armed == "", "click the armed card again disarms it")
+	r = H.click(s, "spread", "tremor")
+	check(r.play == null and r.armed == "spread" and r.refusal == "choose growth first", "a refused click keeps the armed card (%s)" % [r])
+	r = H.click(s, "spread", "awaken")
+	check(r.play == {"type": "growth", "option": "awaken"} and r.armed == "", "an instant card disarms")
+	# number keys
+	check(H.for_key(KEY_1) == "gather" and H.for_key(KEY_3) == "spread" and H.for_key(KEY_4) == "tremor" and H.for_key(KEY_7) == "flood", "keys 1-7 are the cards in order")
+	check(H.for_key(KEY_0) == "" and H.for_key(KEY_8) == "", "keys outside 1-7 are no card")
+
+	var hud = H.new()
+	hud.show_game(g)
+	var tremor: Button = hud.cards["tremor"]
+	var gather: Button = hud.cards["gather"]
+	check(gather.modulate == Color.WHITE and tremor.modulate != Color.WHITE, "unusable cards are greyed, usable ones aren't")
+	check(tremor.position.y == gather.position.y, "no card lifted at rest")
+	hud.hover("tremor")
+	check(tremor.position.y < gather.position.y, "the hovered card lifts")
+	check(hud._zoom.visible, "hovering shows the enlarged card")
+	var art := hud._zoom.get_node_or_null("Art") as TextureRect
+	check(art != null and art.texture == load("res://assets/cards/tremor.png"), "the enlarged card shows the hovered card's art")
+	check(hud._zoom_note.text.begins_with("Can't play") and "choose growth first" in hud._zoom_note.text, "the enlarged card says why it can't be played (%s)" % hud._zoom_note.text)
+	hud.hover("gather")
+	check(hud._zoom_note.text == "Click to play", "a usable instant card says click to play")
+	hud.hover("")
+	check(not hud._zoom.visible and tremor.position.y == gather.position.y, "leaving the hand hides the enlarged card and drops the lift")
+	hud.set_armed("spread")
+	check(hud._banner.visible and "Spread" in hud._banner.text, "arming shows the banner")
+	check(hud.cards["spread"].position.y < gather.position.y, "the armed card stays lifted")
+	hud.set_armed("")
+	check(not hud._banner.visible and hud.cards["spread"].position.y == gather.position.y, "disarming hides the banner and drops the card")
+	# status lines
+	g.refusal = "zz refused zz"
+	hud.show_game(g)
+	check("zz refused zz" in hud._status.text, "the status panel shows a refusal")
+	check(not s.landings.is_empty() and "Settlers land" in hud._status.text, "the status panel warns of landings")
+	check("GAME OVER" not in hud._status.text, "no game-over line mid-game")
+	s.phase = GameState.Phase.OVER
+	g.refusal = ""
+	hud.show_game(g)
+	check("GAME OVER" in hud._status.text, "the status panel shows game over")
+	hud.free()
+
+	# rings: one per target hex, on top of the other markers
+	var m = MarkerView.new()
+	var hexes: Array[Vector2i] = [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1)]
+	m.show_targets(hexes, board.terrain)
+	check(m.get_child_count() == 3, "show_targets adds a ring per hex (got %d)" % m.get_child_count())
+	m.free()

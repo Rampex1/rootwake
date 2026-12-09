@@ -12,6 +12,7 @@ signal undo
 
 const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
 const GROWTH := ["gather", "awaken", "spread"]
+const INSTANT := ["gather", "awaken"]  # played on click; the other cards wait for a hex
 const FACE := Vector2(300, 420)  # card face size (frame.png at 1x)
 const HAND_SCALE := 0.4
 const ART := Rect2(26, 58, 248, 192)  # the frame's art window
@@ -60,7 +61,7 @@ func _init() -> void:
 	_hand.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_hand.offset_bottom = -12
 	_hand.add_theme_constant_override("separation", 8)
-	_hand.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hand.mouse_filter = Control.MOUSE_FILTER_STOP  # gaps between cards don't click the board behind
 	root.add_child(_hand)
 	for id in IDS:
 		if id == "tremor":  # a gap between growth and powers
@@ -68,21 +69,26 @@ func _init() -> void:
 			gap.custom_minimum_size = Vector2(14, 0)
 			gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			_hand.add_child(gap)
-		var slot := Control.new()  # containers lay out by size, so the scaled card sits in a slot
-		slot.custom_minimum_size = FACE * HAND_SCALE
-		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		# Containers lay out by size, so the scaled card sits in a slot. The slot also covers the
+		# lifted position, and hover follows the slot, so a lifting card can't leave the pointer.
+		var slot := Control.new()
+		slot.custom_minimum_size = FACE * HAND_SCALE + Vector2(0, LIFT)
+		slot.mouse_filter = Control.MOUSE_FILTER_PASS
+		slot.mouse_entered.connect(func(): hover(id))
+		slot.mouse_exited.connect(func(): if _hovered == id: hover(""))
 		_hand.add_child(slot)
 		var b := Button.new()
 		b.flat = true
 		b.focus_mode = Control.FOCUS_NONE
 		b.size = FACE
 		b.scale = Vector2.ONE * HAND_SCALE
+		b.position.y = LIFT
+		b.mouse_filter = Control.MOUSE_FILTER_PASS  # clicks press it; hover still reaches the slot
+		b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS  # 2x art drawn at 0.4
 		for st in ["normal", "hover", "pressed", "disabled", "focus", "hover_pressed"]:
 			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
 		_build_face(b, id)
 		b.pressed.connect(func(): played.emit(id))
-		b.mouse_entered.connect(func(): hover(id))
-		b.mouse_exited.connect(func(): hover(""))
 		slot.add_child(b)
 		cards[id] = b
 
@@ -198,10 +204,27 @@ static func card(s: GameState, id: String) -> Dictionary:
 		c.cost = Rules.cost(s, id)
 		a.target = Vector2i(1 << 20, 0)  # off the map: legal gives every refusal that comes before the target
 		c.reason = Rules.legal(s, a)
-		if c.reason == "target a hex on the map":
+		if c.reason == Rules.NEED_TARGET:
 			c.reason = "" if not Rules.targets(s, action(id)).is_empty() else "no target within %s" % reach
 	c.usable = c.reason == ""
 	return c
+
+
+## What clicking card `id` does, with `armed` the card waiting for a hex: {play: an action to take
+## now or null, armed: the card waiting afterwards, refusal: why nothing happened or ""}. Pure.
+static func click(s: GameState, armed: String, id: String) -> Dictionary:
+	var c := card(s, id)
+	if not c.usable:
+		return {"play": null, "armed": armed, "refusal": c.reason}
+	if id in INSTANT:
+		return {"play": action(id), "armed": "", "refusal": ""}
+	return {"play": null, "armed": "" if armed == id else id, "refusal": ""}
+
+
+## Card for number key `k` (KEY_1 = the first card), or "".
+static func for_key(k: int) -> String:
+	var i := k - KEY_1
+	return IDS[i] if i >= 0 and i < IDS.size() else ""
 
 
 ## The action card `id` plays, without its target.
@@ -251,7 +274,10 @@ func hover(id: String) -> void:
 	(_zoom.get_node("Art") as TextureRect).texture = load("res://assets/cards/%s.png" % id)
 	_fill(_zoom, c)
 	if c.usable:
-		_zoom_note.text = "Click to play" if id in ["gather", "awaken"] else "Click, then click a highlighted hex"
+		if id == _armed:
+			_zoom_note.text = "Click a highlighted hex · click the card again to cancel"
+		else:
+			_zoom_note.text = "Click to play" if id in INSTANT else "Click, then click a highlighted hex"
 		_zoom_note.add_theme_color_override("font_color", Color("cfe8b0"))
 	else:
 		_zoom_note.text = "Can't play: " + c.reason
@@ -264,7 +290,7 @@ func hover(id: String) -> void:
 
 func _lift() -> void:
 	for k in cards:
-		cards[k].position.y = -LIFT if k == _hovered or k == _armed else 0.0
+		cards[k].position.y = 0.0 if k == _hovered or k == _armed else LIFT
 
 
 ## The card face's children, at FACE size: art, frame, title, cost gem, type line, rules, flavor.
@@ -332,7 +358,7 @@ func _fill(face: Control, c: Dictionary) -> void:
 func _panel(root: Control) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.custom_minimum_size.x = 300
-	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.mouse_filter = Control.MOUSE_FILTER_STOP  # its padding doesn't click the board behind
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.086, 0.118, 0.102, 0.9)
 	sb.border_color = Color(1, 1, 1, 0.12)
@@ -353,7 +379,9 @@ func _status_text(g) -> String:
 	out += "Energy [b]%d[/b]%s\n" % [s.energy, next]
 	var sl := Rules.scar_land(s)
 	var limit := Rules.scar_limit(sl.y)
+	var bar := ceili(10.0 * mini(sl.x, limit) / maxi(limit, 1))
 	out += "Roots [b]%d[/b]    Scars [b]%d[/b] [color=#a9a391]of %d to lose[/color]\n" % [s.roots.size(), sl.x, limit]
+	out += "[color=#d8644f]%s[/color][color=#555]%s[/color]\n" % ["▰".repeat(bar), "▱".repeat(10 - bar)]
 	out += "[color=#a9a391]TOWNS[/color]\n"
 	if s.towns.is_empty():
 		out += "[i]none yet[/i]\n"
