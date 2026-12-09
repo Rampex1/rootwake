@@ -27,7 +27,7 @@ mechanics wholesale from any existing game.
 - `scripts/rules.gd`: the rules as static functions over a GameState; rolls derived from (seed, turn, purpose, id). Design: `research/design/rules-engine.md` (local).
 - `scripts/game.gd`: a game session: `act` / `undo` (within the turn) / `end_turn` / cached `preview`; `changed` = hexes to `board.refresh` after each call; `begin_end_turn` + `next_step` play End turn one `Rules.settle` step at a time (`resolving` meanwhile). Pure.
 - `scripts/marker_view.gd`: game-mode markers (roots, next actions, landings, preview scars, target rings). View only.
-- `scripts/hud.gd`: game-mode HUD: card hand (hover enlarges), status panel, event log, Undo / End turn; `card(s, id)` is pure and tested. View only.
+- `scripts/hud.gd`: game-mode HUD: card hand (hover enlarges), status panel, event log, Undo / End turn, Speed / Reduced motion, the settlers' turn banner; `card(s, id)` is pure and tested. View only.
 - `art/cards/*.svg` → `assets/cards/*.png`: card art and frame, written by `tools/draw_cards.py`, baked by `tools/bake_cards.sh` (headless Chrome; rerun both after editing, then `--import`)
 - `scripts/settlements.gd`: demo village, farms, lumber camp, construction site, ruin (`MapData.set_improvement` checks the terrain and sets the ground). Pure data.
 - `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.

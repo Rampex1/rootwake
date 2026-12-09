@@ -37,6 +37,7 @@ var end_button := Button.new()
 var undo_button := Button.new()
 var speed_button := Button.new()
 var motion_check := CheckButton.new()
+var _speed := 0  # SPEEDS index
 
 var _serif := SystemFont.new()
 var _serif_bold := SystemFont.new()
@@ -48,6 +49,7 @@ var _status := RichTextLabel.new()
 var _log := RichTextLabel.new()
 var _banner := Label.new()
 var _state: GameState
+var _resolving := false  # the settlers' turn is playing back
 var _armed := ""
 var _hovered := ""
 
@@ -149,7 +151,7 @@ func _init() -> void:
 		bt.add_theme_constant_override("outline_size", 4)
 		buttons.add_child(bt)
 	speed_button.pressed.connect(func():
-		speed_button.text = "Speed: " + SPEEDS[(SPEEDS.find(speed_button.text.trim_prefix("Speed: ")) + 1) % SPEEDS.size()]
+		show_settings((_speed + 1) % SPEEDS.size(), motion_check.button_pressed)
 		_emit_settings())
 	motion_check.toggled.connect(func(_on): _emit_settings())
 	undo_button.text = "↶  Undo"
@@ -255,6 +257,7 @@ static func action(id: String) -> Dictionary:
 ## Redraws everything from the game.
 func show_game(g) -> void:
 	_state = g.state
+	_resolving = g.resolving
 	var s: GameState = g.state
 	for id in IDS:
 		var c := card(s, id)
@@ -268,6 +271,7 @@ func show_game(g) -> void:
 	if g.resolving:
 		for id in IDS:
 			cards[id].disabled = true
+			cards[id].modulate = Color(0.5, 0.5, 0.5, 0.85)
 		end_button.disabled = true
 		undo_button.disabled = true
 		_banner.text = "Settlers' turn · %s    click the map or press Space to skip" % STEP_TITLES[maxi(g.step, 1) - 1]
@@ -283,12 +287,13 @@ func show_game(g) -> void:
 
 ## Shows the playback settings without emitting settings_changed.
 func show_settings(speed: int, reduced: bool) -> void:
+	_speed = speed
 	speed_button.text = "Speed: " + SPEEDS[speed]
 	motion_check.set_pressed_no_signal(reduced)
 
 
 func _emit_settings() -> void:
-	settings_changed.emit(SPEEDS.find(speed_button.text.trim_prefix("Speed: ")), motion_check.button_pressed)
+	settings_changed.emit(_speed, motion_check.button_pressed)
 
 
 ## Marks card `id` as waiting for a target ("" for none).
@@ -310,6 +315,9 @@ func hover(id: String) -> void:
 		_build_face(_zoom, "")
 		_zoom.move_child(_zoom_note, -1)
 	var c := card(_state, id)
+	if _resolving:
+		c.usable = false
+		c.reason = "the settlers are still moving"
 	(_zoom.get_node("Art") as TextureRect).texture = load("res://assets/cards/%s.png" % id)
 	_fill(_zoom, c)
 	if c.usable:

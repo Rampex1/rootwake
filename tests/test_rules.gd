@@ -544,6 +544,7 @@ func _init() -> void:
 	_test_g5()
 	_test_action_bar()
 	_test_settler_playback()
+	_test_settler_playback_review()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -3057,3 +3058,21 @@ func _sp_game_real_maps() -> void:
 	check(turns >= 40, "twin games: compared at least 40 turns (got %d)" % turns)
 	check(overs >= 1, "twin games: at least one turn ends the game at step 6 (got %d)" % overs)
 	check(changing >= 5, "twin games: at least 5 turns change the map (got %d)" % changing)
+
+
+# --- Settler playback review: a stale refusal, preview while resolving, start() resets ---
+
+func _test_settler_playback_review() -> void:
+	var g := Game.new()
+	g.start(7)
+	check(g.act({"type": "growth", "option": "gather"}), "review fixture: gather")
+	check(not g.act({"type": "power", "id": "tremor"}) and g.refusal != "", "review fixture: a refusal is showing")
+	check(g.begin_end_turn(), "review fixture: begin_end_turn")
+	check(g.refusal == "", "begin_end_turn clears the last refusal (got '%s')" % g.refusal)
+	g.next_step()
+	var d := g.state.digest()
+	check(g.preview() == g.state and g._preview == null, "preview while resolving: the live state, nothing cached")
+	check(g.state.digest() == d, "preview while resolving changes nothing")
+	g.start(8)
+	check(not g.resolving and g.step == 0, "start() resets resolving and step")
+	check(g.act({"type": "growth", "option": "gather"}), "after start() mid-turn: play works")

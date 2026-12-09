@@ -193,6 +193,10 @@ func _skip_playback() -> void:
 func _settings(speed: int, reduced: bool) -> void:
 	_speed = speed
 	_reduced = reduced
+	if game != null and game.resolving:  # applies to the turn playing now
+		Engine.time_scale = 2.0 if speed == 1 else 1.0
+		if speed == Hud.SPEEDS.size() - 1:
+			_skip_playback()
 	var cf := ConfigFile.new()
 	cf.set_value("playback", "speed", speed)
 	cf.set_value("playback", "reduced_motion", reduced)

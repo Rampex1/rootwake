@@ -21,6 +21,8 @@ const BUSY := "the settlers are still moving"
 
 
 func start(seed: int) -> void:
+	resolving = false
+	step = 0
 	state = Rules.new_game(seed)
 	snapshot = state.clone()
 	log.clear()
@@ -72,6 +74,7 @@ func begin_end_turn() -> bool:
 		return false
 	_turn_before = _look()
 	state.events.clear()
+	refusal = ""
 	resolving = true
 	step = 0
 	return true
@@ -113,8 +116,11 @@ func _finish(before: Dictionary) -> void:
 	changed = _diff(before)
 
 
-## What End turn would do, on a copy (cached until the next act, undo or end turn).
+## What End turn would do, on a copy (cached until the next act, undo or end turn). While End turn
+## is playing back there is no preview: the live state is returned.
 func preview() -> GameState:
+	if resolving:
+		return state
 	if _preview == null:
 		_preview = state.clone()
 		if state.phase != GameState.Phase.OVER:

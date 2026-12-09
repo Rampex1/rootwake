@@ -226,6 +226,7 @@ func _init() -> void:
 
 func _finish(board) -> void:
 	await _test_settler_playback(board)
+	await _test_settler_playback_review(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -899,3 +900,81 @@ func _sp_animate(board) -> void:
 	await process_frame
 	check(n2 == null or not is_instance_valid(n2), "remove: the old node is freed once its tween ends")
 	root.remove_child(board)
+
+
+# --- Settler playback review: pivots and final transforms, the HUD mid-turn, markers' intents flag ---
+
+func _test_settler_playback_review(board) -> void:
+	var H = load(HUD_PATH)
+	var g: Game = null
+	var usable := ""  # a card that is playable mid-turn, so greying it is visible
+	for sd in 40:  # the first game where, after Gather on turn 3, a power is playable
+		g = Game.new()
+		g.start(sd)
+		for i in 2:
+			g.act({"type": "growth", "option": "gather"})
+			g.end_turn()
+		g.act({"type": "growth", "option": "gather"})
+		var ids := AB_IDS.filter(func(id): return H.card(g.state, id).usable)
+		if not ids.is_empty():
+			usable = ids[0]
+			break
+	check(usable != "", "review fixture: a game with a playable card on turn 3")
+	check(g.begin_end_turn() and not g.next_step().is_empty() and g.resolving, "review fixture: mid-turn")
+	var hud = H.new()
+	hud.show_game(g)
+	check(g._preview == null, "mid-turn show_game computes no preview")
+	check(not "next turn" in hud._status.text, "mid-turn: no '+N next turn' (got %s)" % hud._status.text)
+	for id in AB_IDS:
+		check(hud.cards[id].modulate != Color.WHITE, "mid-turn: card %s greyed" % id)
+	hud.hover("tremor")
+	check("settlers are still moving" in hud._zoom_note.text, "mid-turn hover says the settlers are moving (%s)" % hud._zoom_note.text)
+	hud.free()
+
+	# markers: intents false hides the towns' next actions only
+	var mk := MarkerView.new()
+	var live := g.state.towns.filter(func(t): return t.alive and t.intent.target != null).size()
+	check(live > 0, "review fixture: a town with a target")
+	mk.show_state(g.state, null, board.terrain, true)
+	var with_intents := mk.get_child_count()
+	mk.show_state(g.state, null, board.terrain, false)
+	check(with_intents - mk.get_child_count() == 2 * live, "intents false drops a label and a line per town (%d vs %d, %d towns)" % [with_intents, mk.get_child_count(), live])
+	mk.free()
+
+	# grow / shrink about the hex: buildings start and end on their hex, and the node ends at identity
+	var m := MapData.generate(7, 9, false)
+	board.build(m)
+	root.add_child(board)
+	var iv = board.improvement_view
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var far := keys.filter(func(h): return m.terrain[h] == T.MEADOW and not m.improvements.has(h) and Hex.distance(h, Vector2i.ZERO) >= 4)
+	check(not far.is_empty(), "review fixture: a meadow 4+ hexes from the centre")
+	if far.is_empty():
+		root.remove_child(board)
+		return
+	var c: Vector2i = far[0]
+	m.set_improvement(c, MapData.Improvement.new(MapData.Kind.VILLAGE, MapData.State.COMPLETE))
+	board.refresh(c, true)
+	var n: Node3D = iv.nodes[c]
+	check(_sp_near(n, c), "grow: the buildings start on their hex")
+	_sp_finish_tweens()
+	check(n.transform.is_equal_approx(Transform3D.IDENTITY), "grow: the node ends at identity (%s)" % n.transform)
+	m.clear_improvement(c, MapData.Surface.NATURAL)
+	board.refresh(c, true)
+	for tw in get_processed_tweens():
+		tw.custom_step(Improvements.GROW_SECONDS * 0.99)
+	check(is_instance_valid(n) and _sp_near(n, c), "shrink: the buildings end on their hex")
+	_sp_finish_tweens()
+	await process_frame
+	root.remove_child(board)
+
+
+## Every child of n is within one hex of c's centre (in the ground plane).
+func _sp_near(n: Node3D, c: Vector2i) -> bool:
+	var at := Hex.to_world(c)
+	for ch in n.get_children():
+		var p: Vector3 = ch.global_position
+		if Vector2(p.x - at.x, p.z - at.z).length() > Hex.SIZE:
+			return false
+	return n.get_child_count() > 0
