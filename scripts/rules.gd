@@ -11,6 +11,7 @@ const T = Island.T
 
 const RADIUS := 9  # same island size as main.gd
 const LAST_TURN := 12
+const SETTLER_STEPS := 7  # see settle()
 const START_ENERGY := 2
 const START_POWERS: Array[String] = ["tremor", "overgrow"]
 const DRAFT: Array[String] = ["mist", "flood"]
@@ -210,9 +211,31 @@ static func scar(s: GameState, c: Vector2i) -> void:
 
 ## The whole settlers phase (End turn). The preview runs this same function on a clone.
 static func resolve_settlers(s: GameState) -> void:
-	var m := s.map
 	s.events.clear()
-	# 1. towns act
+	for step in range(1, SETTLER_STEPS + 1):
+		settle(s, step)
+		if step == 6 and s.phase == GameState.Phase.OVER:
+			return
+
+
+## One step of the settlers phase (1 towns act, 2 overwork, 3 scars spread, 4 recovery, 5 landings,
+## 6 end check, 7 next turn). Appends to s.events; Game plays the phase back one step at a time.
+static func settle(s: GameState, step: int) -> void:
+	match step:
+		1: _towns_act(s)
+		2: _overwork(s)
+		3: _spread_scars(s)
+		4: _recover(s)
+		5: _land(s)
+		6:
+			end_check(s, true)
+			if s.phase == GameState.Phase.OVER:
+				assert_roots(s)
+		7: _next_turn(s)
+
+
+static func _towns_act(s: GameState) -> void:
+	var m := s.map
 	for t in s.towns:
 		if not t.alive:
 			continue
@@ -233,7 +256,9 @@ static func resolve_settlers(s: GameState) -> void:
 		s.owner[c] = t.id
 		if s.roots.erase(c):
 			s.events.append("root torn at %s" % c)
-	# 2. overwork
+
+
+static func _overwork(s: GameState) -> void:
 	var farms: Array = s.worked.keys()
 	farms.sort()
 	for c in farms:
@@ -241,7 +266,11 @@ static func resolve_settlers(s: GameState) -> void:
 		if s.worked[c] >= OVERWORK_TURNS:
 			scar(s, c)
 			s.events.append("overworked field scars at %s" % c)
-	# 3. spread: one hex per scar present now; never across a river
+
+
+## One hex per scar present now; never across a river.
+static func _spread_scars(s: GameState) -> void:
+	var m := s.map
 	var scars: Array = m.surface.keys().filter(func(c): return m.surface[c] == MapData.Surface.SCARRED)
 	scars.sort()
 	for c in scars:
@@ -252,13 +281,17 @@ static func resolve_settlers(s: GameState) -> void:
 		nb.sort()
 		scar(s, nb[0])
 		s.events.append("scar spreads to %s" % nb[0])
-	# 4. recovery
+
+
+static func _recover(s: GameState) -> void:
 	for t in s.towns:
 		if t.alive and not t.hit and t.resolve < MAX_RESOLVE:
 			t.resolve += 1
 			s.events.append("town %d recovers: resolve %d" % [t.id, t.resolve])
 		t.hit = false
-	# 5. landings
+
+
+static func _land(s: GameState) -> void:
 	for l in s.landings:
 		var hex: Variant = l.hex if legal_landing(s, l.hex) else _nearest_landing(s, l.hex)
 		if hex == null:
@@ -269,12 +302,9 @@ static func resolve_settlers(s: GameState) -> void:
 	if s.next_wave < WAVES.size() and WAVES[s.next_wave][0] == s.turn:
 		s.next_wave += 1
 	s.landings.clear()
-	# 6. end check
-	end_check(s, true)
-	if s.phase == GameState.Phase.OVER:
-		assert_roots(s)
-		return
-	# 7. next turn
+
+
+static func _next_turn(s: GameState) -> void:
 	s.turn += 1
 	s.used.clear()
 	s.phase = GameState.Phase.GROWTH

@@ -9,6 +9,7 @@ const GameState = preload("res://scripts/game_state.gd")
 signal played(id: String)
 signal end_turn
 signal undo
+signal settings_changed(speed: int, reduced: bool)  # speed: index into SPEEDS
 
 const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
 const GROWTH := ["gather", "awaken", "spread"]
@@ -18,6 +19,9 @@ const HAND_SCALE := 0.4
 const ART := Rect2(26, 58, 248, 192)  # the frame's art window
 const LIFT := 18.0  # hovered / armed card rises this much
 const ZOOM_LEFT := 324.0  # the enlarged card stays right of the status panel
+const STEP_TITLES := ["Towns act", "Fields wear out", "Scars spread", "Towns recover", "Ships land",
+	"The island decides", "New plans"]  # Rules.settle's steps, 1-based
+const SPEEDS := ["1×", "2×", "Instant"]
 const FLAVOR := {
 	"gather": "“Every leaf remembers the light.”",
 	"awaken": "“The old wood opens its eyes.”",
@@ -31,6 +35,8 @@ const FLAVOR := {
 var cards := {}  # id -> Button (a card face, scaled into the hand)
 var end_button := Button.new()
 var undo_button := Button.new()
+var speed_button := Button.new()
+var motion_check := CheckButton.new()
 
 var _serif := SystemFont.new()
 var _serif_bold := SystemFont.new()
@@ -132,6 +138,20 @@ func _init() -> void:
 	buttons.offset_bottom = -16
 	buttons.add_theme_constant_override("separation", 8)
 	root.add_child(buttons)
+	speed_button.text = "Speed: " + SPEEDS[0]
+	speed_button.tooltip_text = "How fast the settlers' turn plays back"
+	motion_check.text = "Reduced motion"
+	for bt in [speed_button, motion_check]:
+		bt.focus_mode = Control.FOCUS_NONE
+		bt.add_theme_font_size_override("font_size", 13)
+		bt.add_theme_color_override("font_color", Color("f3efe2"))
+		bt.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+		bt.add_theme_constant_override("outline_size", 4)
+		buttons.add_child(bt)
+	speed_button.pressed.connect(func():
+		speed_button.text = "Speed: " + SPEEDS[(SPEEDS.find(speed_button.text.trim_prefix("Speed: ")) + 1) % SPEEDS.size()]
+		_emit_settings())
+	motion_check.toggled.connect(func(_on): _emit_settings())
 	undo_button.text = "↶  Undo"
 	end_button.text = "End turn  ⏎"
 	for pair in [[undo_button, Color(0.09, 0.12, 0.1, 0.93), Color("f3efe2")], [end_button, Color("c8892f"), Color("1d1608")]]:
@@ -245,11 +265,30 @@ func show_game(g) -> void:
 	_lift()
 	end_button.disabled = s.phase != GameState.Phase.POWERS
 	undo_button.disabled = g.log.is_empty()
+	if g.resolving:
+		for id in IDS:
+			cards[id].disabled = true
+		end_button.disabled = true
+		undo_button.disabled = true
+		_banner.text = "Settlers' turn · %s    click the map or press Space to skip" % STEP_TITLES[maxi(g.step, 1) - 1]
+		_banner.visible = true
+	else:
+		set_armed(_armed)
 	_status.text = _status_text(g)
 	var ev: Array = s.events.slice(-8)
 	_log.text = "[color=#a9a391]EVENTS[/color]\n" + ("\n".join(ev) if not ev.is_empty() else "[i]nothing yet[/i]")
 	if _hovered != "":
 		hover(_hovered)
+
+
+## Shows the playback settings without emitting settings_changed.
+func show_settings(speed: int, reduced: bool) -> void:
+	speed_button.text = "Speed: " + SPEEDS[speed]
+	motion_check.set_pressed_no_signal(reduced)
+
+
+func _emit_settings() -> void:
+	settings_changed.emit(SPEEDS.find(speed_button.text.trim_prefix("Speed: ")), motion_check.button_pressed)
 
 
 ## Marks card `id` as waiting for a target ("" for none).
@@ -375,7 +414,7 @@ func _status_text(g) -> String:
 	var over := s.phase == GameState.Phase.OVER
 	var phase: String = GameState.Phase.keys()[s.phase]
 	var out := "[color=#b9d7a8]SEED %d[/color]\n[font_size=24][b]Turn %d[/b][/font_size] of %d   [color=#9fd38a]%s[/color]\n" % [s.seed, s.turn, Rules.LAST_TURN, phase]
-	var next := "" if over else "  [color=#9fd38a]+%d next turn[/color]" % (g.preview().energy - s.energy)
+	var next := "" if over or g.resolving else "  [color=#9fd38a]+%d next turn[/color]" % (g.preview().energy - s.energy)
 	out += "Energy [b]%d[/b]%s\n" % [s.energy, next]
 	var sl := Rules.scar_land(s)
 	var limit := Rules.scar_limit(sl.y)
@@ -390,7 +429,7 @@ func _status_text(g) -> String:
 			out += "Town %d  [color=#a9a391]left[/color]\n" % t.id
 			continue
 		var pips := "[color=#e6c45a]%s[/color][color=#555]%s[/color]" % ["■".repeat(t.resolve), "■".repeat(Rules.MAX_RESOLVE - t.resolve)]
-		out += "Town %d  %s  [color=#f0cf5a]%s next[/color]\n" % [t.id, pips, t.intent.kind]
+		out += "Town %d  %s  [color=#f0cf5a]%s[/color]\n" % [t.id, pips, "…" if g.resolving else t.intent.kind + " next"]
 	for l in s.landings:
 		out += "[color=#ffb066]⚑ Settlers land at %s after this turn[/color]\n" % [l.hex]
 	if over:

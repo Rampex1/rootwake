@@ -10,6 +10,7 @@ const Assets = preload("res://scripts/assets.gd")
 const K = MapData.Kind
 const S = MapData.State
 
+const GROW_SECONDS := 0.35  # refresh(c, true): buildings grow in / shrink away
 const SCALE := 0.4       # a house is ~18% of a hex across
 const MIN_H := 0.05      # no footprint corner below this (shoreline)
 const RIVER_GAP := 0.4   # no footprint corner this close to a river edge
@@ -57,12 +58,43 @@ func build(m: MapData, tm) -> void:
 
 
 ## Respawn hex c's improvement after game code changed it (or remove it).
-func refresh(c: Vector2i) -> void:
+## With `animate`, the old buildings shrink away and the new ones grow in (GROW_SECONDS).
+func refresh(c: Vector2i, animate := false) -> void:
 	if nodes.has(c):
-		nodes[c].free()
+		var old: Node3D = nodes[c]
 		nodes.erase(c)
+		if animate:
+			var tw := old.create_tween()
+			tw.tween_method(_scale_about.bind(old, _pivot(old)), 1.0, 0.01, GROW_SECONDS).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+			tw.tween_callback(old.queue_free)
+		else:
+			old.free()
 	if map.improvements.has(c):
 		_spawn(c)
+		if animate:
+			var n: Node3D = nodes[c]
+			var at := _pivot(n)
+			_scale_about(0.01, n, at)
+			n.create_tween().tween_method(_scale_about.bind(n, at), 0.01, 1.0, GROW_SECONDS).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+## Scales node by k about the point `at` (its children keep their place() transforms).
+static func _scale_about(k: float, node: Node3D, at: Vector3) -> void:
+	node.transform = Transform3D(Basis.from_scale(Vector3.ONE * k), at * (1.0 - k))
+
+
+## Where a hex's buildings grow from: the lowest building origin, under the middle of them.
+static func _pivot(node: Node3D) -> Vector3:
+	if node.get_child_count() == 0:
+		return Vector3.ZERO
+	var sum := Vector3.ZERO
+	var low := INF
+	for ch in node.get_children():
+		sum += ch.position
+		low = minf(low, ch.position.y)
+	var at := sum / node.get_child_count()
+	at.y = low
+	return at
 
 
 ## The models of hex c's improvement: [{model, xform}]. Pure (tested).

@@ -3,7 +3,8 @@ extends Node3D
 ## played with the card HUD (hud.gd) or keys 1-7, Backspace, Enter (design: research/design/rules-engine.md §5.6).
 ## Screenshot mode for automated checks: godot --path . -- --shot=/abs/out.png [--zoom=9]
 ##   [--game=SEED] starts game mode on that seed; [--auto=N] then plays N turns (Gather, End turn);
-##   [--arm=ID] then arms card ID; [--hover=ID] shows card ID enlarged.
+##   [--arm=ID] then arms card ID; [--hover=ID] shows card ID enlarged;
+##   [--end-turn] then starts an animated End turn (the shot catches it mid-playback).
 ## Perf check (windowed, not headless): godot --path . --disable-vsync -- --perf=33
 ##   fullscreen, average frame ms at farthest and closest zoom; exits 1 if over budget
 ##   or if building the map takes longer than BUILD_BUDGET_MS; exits 2 if the window was hidden.
@@ -18,6 +19,8 @@ const Hud = preload("res://scripts/hud.gd")
 const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game"
 
 const RADIUS := 9
+const STEP_SECONDS := 0.8  # each settler step's beat at 1× (steps that change nothing are skipped)
+const SETTINGS := "user://settings.cfg"
 const BUILD_BUDGET_MS := 1200.0
 
 var map: MapData
@@ -31,6 +34,9 @@ var markers := MarkerView.new()
 var hud := Hud.new()
 var _armed := ""  # the card waiting for a target hex ("" for none)
 var _right_from := Vector2.ZERO  # where the right button went down (a click, not a drag, cancels)
+var _speed := 0  # Hud.SPEEDS index: 1×, 2×, Instant
+var _reduced := false  # reduced motion: no grow / shrink
+var _skip := false  # finish the settlers' turn at once
 
 @onready var board = $Board
 @onready var rig = $CameraRig
@@ -45,6 +51,12 @@ func _ready() -> void:
 	hud.played.connect(_card)
 	hud.end_turn.connect(_end_turn)
 	hud.undo.connect(_undo)
+	hud.settings_changed.connect(_settings)
+	var cf := ConfigFile.new()
+	if cf.load(SETTINGS) == OK:
+		_speed = clampi(int(cf.get_value("playback", "speed", 0)), 0, Hud.SPEEDS.size() - 1)
+		_reduced = bool(cf.get_value("playback", "reduced_motion", false))
+	hud.show_settings(_speed, _reduced)
 	for l in [info, help]:
 		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
 		l.add_theme_constant_override("outline_size", 6)
@@ -56,10 +68,13 @@ func _ready() -> void:
 		if a.begins_with("--auto=") and game != null:
 			for i in a.trim_prefix("--auto=").to_int():
 				_play({"type": "growth", "option": "gather"})
-				_end_turn()
+				_end_turn_now()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--arm=") and game != null and a.trim_prefix("--arm=") in Hud.IDS:
 			_card(a.trim_prefix("--arm="))
+	for a in OS.get_cmdline_user_args():
+		if a == "--end-turn" and game != null:
+			_play_settlers()  # not awaited: the shot is taken while it plays
 	await get_tree().process_frame  # the hand's layout, so a hovered card's zoom sits above it
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--hover=") and game != null and a.trim_prefix("--hover=") in Hud.IDS:
@@ -131,9 +146,57 @@ func _card(id: String) -> void:
 
 
 func _end_turn() -> void:
+	if game.resolving:
+		return
+	if _speed == Hud.SPEEDS.size() - 1:  # Instant
+		_end_turn_now()
+	else:
+		_play_settlers()
+
+
+func _end_turn_now() -> void:
 	if game.end_turn():
 		_armed = ""
 	_after()
+
+
+## End turn played back one settler step at a time: each step's buildings grow in / shrink away
+## together, then a beat (STEP_SECONDS, faster at 2×). Space or a click on the map skips to the end.
+func _play_settlers() -> void:
+	if not game.begin_end_turn():
+		_after()
+		return
+	var g := game
+	_armed = ""
+	_skip = false
+	Engine.time_scale = 2.0 if _speed == 1 else 1.0
+	while g == game and g.resolving:
+		var r := g.next_step()
+		for c in r.changed:
+			board.refresh(c, not (_skip or _reduced) and c in r.hexes)
+		g.changed = []  # refreshed above
+		_after()
+		if g.resolving and not _skip and not (r.events.is_empty() and r.hexes.is_empty()):
+			var tw := create_tween()
+			tw.tween_interval(STEP_SECONDS)
+			await tw.finished
+	Engine.time_scale = 1.0
+
+
+## Finishes every running animation and the settlers' turn without further beats.
+func _skip_playback() -> void:
+	_skip = true
+	for tw in get_tree().get_processed_tweens():
+		tw.custom_step(60.0)
+
+
+func _settings(speed: int, reduced: bool) -> void:
+	_speed = speed
+	_reduced = reduced
+	var cf := ConfigFile.new()
+	cf.set_value("playback", "speed", speed)
+	cf.set_value("playback", "reduced_motion", reduced)
+	cf.save(SETTINGS)
 
 
 func _undo() -> void:
@@ -146,6 +209,11 @@ func _undo() -> void:
 func _after() -> void:
 	for c in game.changed:
 		board.refresh(c)
+	if game.resolving:  # mid playback: intents are stale and there is no preview yet
+		markers.show_state(game.state, null, board.terrain, false)
+		hud.set_armed("")
+		hud.show_game(game)
+		return
 	var over := game.state.phase == GameState.Phase.OVER
 	markers.show_state(game.state, null if over else game.preview(), board.terrain)
 	if _armed != "":
@@ -212,6 +280,8 @@ func _unhandled_input(e: InputEvent) -> void:
 			_hovered = c
 			board.set_hover(c)
 			_update_info()
+	elif e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT and game != null and game.resolving:
+		_skip_playback()
 	elif e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
 		_selected = _hovered
 		board.set_selected(_selected)
@@ -230,6 +300,11 @@ func _unhandled_input(e: InputEvent) -> void:
 
 
 func _key(k: Key) -> void:
+	if game != null and game.resolving:  # Space / Esc / Enter skip the settlers' turn; R / N first finish it
+		if k in [KEY_SPACE, KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_R, KEY_N]:
+			_skip_playback()
+		if not k in [KEY_R, KEY_N, KEY_G]:
+			return
 	match k:
 		KEY_R:
 			if game == null:

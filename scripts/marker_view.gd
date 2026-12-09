@@ -32,8 +32,9 @@ func _init() -> void:
 	_ring_mat.albedo_color = Color("ffe066")
 
 
-## Redraws every marker from the live state and its preview (null hides the preview markers).
-func show_state(s: GameState, preview: GameState, terrain) -> void:
+## Redraws every marker from the live state and its preview (null hides the preview markers);
+## `intents` false hides the towns' next actions (stale while the settlers' turn plays back).
+func show_state(s: GameState, preview: GameState, terrain, intents := true) -> void:
 	clear()
 	for c in s.roots:
 		var mi := MeshInstance3D.new()
@@ -42,7 +43,7 @@ func show_state(s: GameState, preview: GameState, terrain) -> void:
 		mi.position = _ground(terrain, c, LIFT)
 		add_child(mi)
 	for t in s.towns:
-		if t.alive and t.intent.target != null:
+		if intents and t.alive and t.intent.target != null:
 			_label(terrain, t.intent.target, t.intent.kind, Color("ffd34d"))
 			_line(_ground(terrain, t.home, 0.3), _ground(terrain, t.intent.target, 0.3))
 	for l in s.landings:

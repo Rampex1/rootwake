@@ -12,7 +12,12 @@ var snapshot: GameState  # the state at the start of this turn
 var log: Array[Dictionary] = []  # this turn's plays, in order
 var refusal := ""  # why the last refused act was refused
 var changed: Array[Vector2i] = []  # hexes the last call changed on the map, for the view to refresh
+var resolving := false  # End turn is being played back step by step (begin_end_turn .. next_step)
+var step := 0  # the settler step last applied while resolving (0 before the first)
 var _preview: GameState
+var _turn_before: Dictionary  # the look when begin_end_turn started
+
+const BUSY := "the settlers are still moving"
 
 
 func start(seed: int) -> void:
@@ -25,7 +30,7 @@ func start(seed: int) -> void:
 
 ## Plays an action if it is legal; else records why not and changes nothing.
 func act(action: Dictionary) -> bool:
-	refusal = Rules.legal(state, action)
+	refusal = BUSY if resolving else Rules.legal(state, action)
 	changed = []
 	if refusal != "":
 		return false
@@ -33,14 +38,14 @@ func act(action: Dictionary) -> bool:
 	Rules.apply(state, action)
 	log.append(action.duplicate(true))  # the caller may reuse its dictionary
 	_preview = null
-	_diff(before)
+	changed = _diff(before)
 	return true
 
 
 ## Takes back this turn's last play (even one that won the game); never crosses End turn.
 func undo() -> bool:
 	changed = []
-	if log.is_empty():
+	if log.is_empty() or resolving:
 		return false
 	var before := _look()
 	log.pop_back()
@@ -48,23 +53,64 @@ func undo() -> bool:
 	for a in log:
 		Rules.apply(state, a)
 	_preview = null
-	_diff(before)
+	changed = _diff(before)
 	return true
 
 
 func end_turn() -> bool:
-	changed = []
-	if state.phase != GameState.Phase.POWERS:
-		refusal = "the game is over" if state.phase == GameState.Phase.OVER else "choose growth first"
+	if not _may_end():
 		return false
 	var before := _look()
 	Rules.resolve_settlers(state)
+	_finish(before)
+	return true
+
+
+## Starts End turn for step-by-step playback: then call next_step() until it returns {}.
+func begin_end_turn() -> bool:
+	if not _may_end():
+		return false
+	_turn_before = _look()
+	state.events.clear()
+	resolving = true
+	step = 0
+	return true
+
+
+## Applies the next settler step: {step, events (this step's), hexes (really changed), changed (to
+## refresh)}; {} when not resolving. After the last step the turn finishes as in end_turn.
+func next_step() -> Dictionary:
+	if not resolving:
+		return {}
+	var before := _look()
+	var n := state.events.size()
+	step += 1
+	Rules.settle(state, step)
+	var hexes := _changed_hexes(before)
+	var r := {"step": step, "events": state.events.slice(n), "hexes": hexes, "changed": _diff(before)}
+	if step == Rules.SETTLER_STEPS or (step == 6 and state.phase == GameState.Phase.OVER):
+		resolving = false
+		_finish(_turn_before)
+	return r
+
+
+func _may_end() -> bool:
+	changed = []
+	if resolving:
+		refusal = BUSY
+		return false
+	if state.phase != GameState.Phase.POWERS:
+		refusal = "the game is over" if state.phase == GameState.Phase.OVER else "choose growth first"
+		return false
+	return true
+
+
+func _finish(before: Dictionary) -> void:
 	snapshot = state.clone()
 	log.clear()
 	_preview = null
 	refusal = ""
-	_diff(before)
-	return true
+	changed = _diff(before)
 
 
 ## What End turn would do, on a copy (cached until the next act, undo or end turn).
@@ -78,6 +124,8 @@ func preview() -> GameState:
 
 ## Debug: n more energy now, kept by undo (the turn-start snapshot gets it too).
 func add_energy(n: int) -> void:
+	if resolving:
+		return
 	state.energy += n
 	snapshot.energy += n
 	_preview = null
@@ -95,13 +143,22 @@ func _look() -> Dictionary:
 	return out
 
 
-## changed = hexes that differ from `before`, plus complete farms within 2 (windmill neighbors).
-func _diff(before: Dictionary) -> void:
+## Hexes whose surface or improvement differ from `before`, sorted.
+func _changed_hexes(before: Dictionary) -> Array[Vector2i]:
 	var now := _look()
-	var out := {}
+	var out: Array[Vector2i] = []
 	for c in now:
 		if before.get(c) != now[c]:
-			out[c] = true
+			out.append(c)
+	out.sort()
+	return out
+
+
+## The hexes to refresh: those that differ from `before`, plus complete farms within 2 (windmill neighbors).
+func _diff(before: Dictionary) -> Array[Vector2i]:
+	var out := {}
+	for c in _changed_hexes(before):
+		out[c] = true
 	for c in out.keys():
 		for q in range(-2, 3):
 			for r in range(-2, 3):
@@ -109,5 +166,7 @@ func _diff(before: Dictionary) -> void:
 				var i: Variant = state.map.improvements.get(h)
 				if Hex.distance(c, h) <= 2 and i != null and i.kind == MapData.Kind.FARM and i.state == MapData.State.COMPLETE:
 					out[h] = true
-	changed.assign(out.keys())
-	changed.sort()
+	var r: Array[Vector2i] = []
+	r.assign(out.keys())
+	r.sort()
+	return r

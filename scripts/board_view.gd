@@ -97,12 +97,13 @@ func set_selected(c: Variant) -> void:
 
 
 ## Re-read hex c from the map after game code changed it. Never rebuilds the mesh.
-func refresh(c: Vector2i) -> void:
+## `animate`: its buildings grow in / shrink away (ground and trees still change at once).
+func refresh(c: Vector2i, animate := false) -> void:
 	if absi(c.x) <= LAYER_RADIUS and absi(c.y) <= LAYER_RADIUS:
 		_write_layer(c)
 		_layers_tex.update(surface_image)
 	scatter.refresh(c)
-	improvement_view.refresh(c)
+	improvement_view.refresh(c, animate)
 
 
 func set_grid(on: bool) -> void:
