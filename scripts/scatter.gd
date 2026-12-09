@@ -97,6 +97,8 @@ static func _spec(m: MapData, c: Vector2i, rng: RandomNumberGenerator) -> Array:
 	if imp != null:
 		if imp.kind != MapData.Kind.LUMBER_CAMP:
 			return []
+		if imp.state == MapData.State.RUINED:
+			return [["stump", rng.randi_range(3, 6)]]  # a ruined camp: stumps, no lumber pile
 		surf = S.CLEARED  # a lumber camp keeps its stumps
 	match surf:
 		S.CLEARED:

@@ -1,12 +1,21 @@
 extends Node3D
-## Phase 1 sandbox: generate an island, hover and select tiles.
+## Sandbox (demo island: hover and select tiles) and, after N, game mode: a rules-engine game
+## played with debug keys (design: research/design/rules-engine.md §5.6).
 ## Screenshot mode for automated checks: godot --path . -- --shot=/abs/out.png [--zoom=9]
+##   [--game=SEED] starts game mode on that seed; [--auto=N] then plays N turns (Gather, End turn).
 ## Perf check (windowed, not headless): godot --path . --disable-vsync -- --perf=33
 ##   fullscreen, average frame ms at farthest and closest zoom; exits 1 if over budget
 ##   or if building the map takes longer than BUILD_BUDGET_MS; exits 2 if the window was hidden.
 
 const MapData = preload("res://scripts/map_data.gd")
 const Island = preload("res://scripts/island.gd")
+const Game = preload("res://scripts/game.gd")
+const GameState = preload("res://scripts/game_state.gd")
+const Rules = preload("res://scripts/rules.gd")
+const MarkerView = preload("res://scripts/marker_view.gd")
+const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game"
+const GAME_HELP := "1 Gather  2 Awaken  3 Spread    4 Tremor  5 Overgrow  6 Mist  7 Flood (on the selected hex)    Backspace undo    Enter end turn    F9 +5 energy    N new game    R new seed"
+const POWER_KEYS := {KEY_4: "tremor", KEY_5: "overgrow", KEY_6: "mist", KEY_7: "flood"}
 
 const RADIUS := 9
 const BUILD_BUDGET_MS := 1200.0
@@ -17,15 +26,30 @@ var _hovered: Variant = null
 var _selected: Variant = null
 var _build_ms := 0.0
 var _grid := true
+var game: Game  # null in the sandbox
+var markers := MarkerView.new()
 
 @onready var board = $Board
 @onready var rig = $CameraRig
 @onready var cam: Camera3D = $CameraRig/Camera3D
 @onready var info: Label = $UI/Info
+@onready var help: Label = $UI/Help
 
 
 func _ready() -> void:
+	add_child(markers)
+	for l in [info, help]:
+		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+		l.add_theme_constant_override("outline_size", 6)
 	_generate(_seed)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--game="):
+			_start_game(a.trim_prefix("--game=").to_int())
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--auto=") and game != null:
+			for i in a.trim_prefix("--auto=").to_int():
+				_play({"type": "growth", "option": "gather"})
+				_end_turn()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--zoom="):
 			rig.snap_zoom(a.trim_prefix("--zoom=").to_float())
@@ -42,11 +66,48 @@ func _ready() -> void:
 func _generate(seed: int) -> void:
 	var t0 := Time.get_ticks_usec()
 	_seed = seed
+	game = null
+	markers.clear()
+	help.text = SANDBOX_HELP
 	map = MapData.generate(seed, RADIUS)
 	board.build(map)
 	_build_ms = (Time.get_ticks_usec() - t0) / 1000.0
 	_hovered = null
 	_selected = null
+	_update_info()
+
+
+## Game mode: a new game on `seed`; the board shows its map (one full build).
+func _start_game(seed: int) -> void:
+	var t0 := Time.get_ticks_usec()
+	_seed = seed
+	game = Game.new()
+	game.start(seed)
+	map = game.state.map
+	board.build(map)
+	_build_ms = (Time.get_ticks_usec() - t0) / 1000.0
+	_hovered = null
+	_selected = null
+	help.text = GAME_HELP
+	_after()
+
+
+func _play(action: Dictionary) -> void:
+	game.act(action)
+	_after()
+
+
+func _end_turn() -> void:
+	game.end_turn()
+	_after()
+
+
+## Refreshes the hexes the last call changed, the markers and the label.
+func _after() -> void:
+	for c in game.changed:
+		board.refresh(c)
+	var over := game.state.phase == GameState.Phase.OVER
+	markers.show_state(game.state, null if over else game.preview(), board.terrain)
 	_update_info()
 
 
@@ -111,16 +172,81 @@ func _unhandled_input(e: InputEvent) -> void:
 		_selected = _hovered
 		board.set_selected(_selected)
 		_update_info()
-	elif e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_R:
-		_generate(randi())
-	elif e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_G:
-		_grid = not _grid
-		board.set_grid(_grid)
+	elif e is InputEventKey and e.pressed and not e.echo:
+		_key(e.keycode)
+
+
+func _key(k: Key) -> void:
+	match k:
+		KEY_R:
+			if game == null:
+				_generate(randi())
+			else:
+				_start_game(randi())
+		KEY_G:
+			_grid = not _grid
+			board.set_grid(_grid)
+		KEY_N:
+			_start_game(_seed)
+	if game == null:
+		return
+	match k:
+		KEY_1:
+			_play({"type": "growth", "option": "gather"})
+		KEY_2:
+			_play({"type": "growth", "option": "awaken"})
+		KEY_3:
+			_play({"type": "growth", "option": "spread", "target": _selected})
+		KEY_4, KEY_5, KEY_6, KEY_7:
+			_play({"type": "power", "id": POWER_KEYS[k], "target": _selected})
+		KEY_BACKSPACE:
+			game.refusal = "" if game.undo() else "nothing to undo this turn"
+			_after()
+		KEY_ENTER, KEY_KP_ENTER:
+			_end_turn()
+		KEY_F9:
+			game.add_energy(5)
+			_after()
 
 
 func _update_info() -> void:
-	var lines := ["Island seed %d" % _seed]
+	var lines := ["%s seed %d" % ["Game" if game != null else "Island", _seed]]
 	for pair in [["Hover", _hovered], ["Selected", _selected]]:
 		if pair[1] != null:
 			lines.append("%s: %s  (%d, %d)" % [pair[0], Island.NAMES[map.terrain[pair[1]]], pair[1].x, pair[1].y])
+	if game != null:
+		lines.append_array(_game_lines(game.state))
 	info.text = "\n".join(lines)
+
+
+func _game_lines(s: GameState) -> Array:
+	var phase: String = GameState.Phase.keys()[s.phase]
+	var out := ["", "Turn %d of %d   %s   energy %d   income +%d" % [s.turn, Rules.LAST_TURN, phase, s.energy, Rules.income(s)]]
+	var pw := []
+	for id in s.powers:
+		pw.append("%s %d" % [id, Rules.cost(s, id)])
+	out.append("Powers (cost now): %s   to awaken: %s" % [", ".join(pw), ", ".join(s.draft) if not s.draft.is_empty() else "none"])
+	var land := 0
+	var scars := 0
+	for c in s.map.terrain:
+		if s.map.terrain[c] != Island.T.OCEAN:
+			land += 1
+			scars += 1 if s.map.surface[c] == MapData.Surface.SCARRED else 0
+	out.append("Roots %d   scars %d (lose at %d of %d land)" % [s.roots.size(), scars, ceili(land / float(Rules.SCAR_LOSE_PER)), land])
+	for t in s.towns:
+		if t.alive:
+			out.append("Town %d at %s: resolve %d/%d, next %s %s" % [t.id, t.home, t.resolve, Rules.MAX_RESOLVE, t.intent.kind, "" if t.intent.target == null else str(t.intent.target)])
+		else:
+			out.append("Town %d: left" % t.id)
+	for l in s.landings:
+		out.append("Settlers land at %s after this turn" % l.hex)
+	if s.phase == GameState.Phase.OVER:
+		out.append("GAME OVER: %s (%s)" % [GameState.Result.keys()[s.result], s.reason])
+	if game.refusal != "":
+		out.append("Refused: %s" % game.refusal)
+	var ev: Array = s.events.slice(-6)
+	if not ev.is_empty():
+		out.append("Events:")
+		for e in ev:
+			out.append("  " + e)
+	return out

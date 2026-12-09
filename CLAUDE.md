@@ -14,7 +14,8 @@ mechanics wholesale from any existing game.
 ## Commands
 - Run: `godot --path .` (or open `project.godot` in the Godot editor)
 - Tests: `godot --headless --path . --script res://tests/test_island.gd`, `.../tests/test_view.gd`, `.../tests/test_rules.gd` and `.../tests/test_bots.gd` (bots play seeds 0-99; balance targets; ~1 min) (exit 1 on failure; a script compile error hangs or exits 0 instead, so watch for SCRIPT ERROR and the final "N failure(s)" line)
-- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`
+- Screenshot (to check visuals): `godot --path . -- --shot=/abs/path.png [--zoom=5..30]`; add `--game=SEED [--auto=N]` to capture game mode after N turns of Gather + End turn
+- Play (debug): run, press N for a game on the current island. 1/2/3 Gather/Awaken/Spread, 4-7 Tremor/Overgrow/Mist/Flood on the selected hex, Backspace undo, Enter end turn, F9 +5 energy, R new seed
 - Perf check (fullscreens itself; click the game window when it opens; exits 1 over budget, 2 if the window wasn't drawn): `godot --path . --disable-vsync -- --perf=33` (30 fps target)
 - After adding/renaming files: `godot --headless --import`
 
@@ -24,6 +25,8 @@ mechanics wholesale from any existing game.
 - `scripts/map_data.gd`: the map (terrain, surface, rivers, improvements, heights); single source of truth; `generate(seed, r, demo := true)`, `clone`, `copy_from`. Pure data.
 - `scripts/game_state.gd`: a game (roots, energy, towns, landings, map); `clone`, `copy_from` (keeps the map object), `digest`. Pure data.
 - `scripts/rules.gd`: the rules as static functions over a GameState; rolls derived from (seed, turn, purpose, id). Design: `research/design/rules-engine.md` (local).
+- `scripts/game.gd`: a game session: `act` / `undo` (within the turn) / `end_turn` / cached `preview`; `changed` = hexes to `board.refresh` after each call. Pure.
+- `scripts/marker_view.gd`: game-mode debug markers (roots, next actions, landings, preview scars). View only.
 - `scripts/settlements.gd`: demo village, farms, lumber camp, construction site, ruin (`MapData.set_improvement` checks the terrain and sets the ground). Pure data.
 - `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.
@@ -50,7 +53,7 @@ Use `preload` consts, not `class_name` (keeps headless `--script` runs working).
 ## Roadmap
 1. [x] Island: generated hex map, camera, hover/select, water, lighting
    - [x] Map visual overhaul (M1-M8): continuous terrain, painted ground, vegetation, rivers, settlements
-2. [ ] Rules engine: pure game state + turn loop, headless tests
+2. [x] Rules engine: pure game state + turn loop, headless tests, bots, debug game mode (G1-G5)
 3. [ ] First playable: 1 spirit, ~12 powers, 1 settler faction, win/lose
 4. [ ] Polish: animation, particles, sound, UI
 5. [ ] Expansion: more spirits, enemies, difficulty, map variants

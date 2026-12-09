@@ -1,0 +1,84 @@
+extends Node3D
+## Debug markers for game mode: roots, each town's next action, telegraphed landings and, from the
+## preview, hexes about to scar. View only: reads a GameState, decides nothing.
+
+const Hex = preload("res://scripts/hex.gd")
+const MapData = preload("res://scripts/map_data.gd")
+const GameState = preload("res://scripts/game_state.gd")
+
+const LIFT := 0.06  # above the ground
+const LABEL_LIFT := 0.7
+
+var _root_mesh := CylinderMesh.new()
+var _root_mat := StandardMaterial3D.new()
+var _line_mat := StandardMaterial3D.new()
+
+
+func _init() -> void:
+	_root_mesh.top_radius = 0.16
+	_root_mesh.bottom_radius = 0.16
+	_root_mesh.height = 0.04
+	for m in [_root_mat, _line_mat]:
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.no_depth_test = true
+		m.render_priority = 1
+	_root_mat.albedo_color = Color("3fd65a")
+	_line_mat.albedo_color = Color("ffd34d")
+
+
+## Redraws every marker from the live state and its preview (null hides the preview markers).
+func show_state(s: GameState, preview: GameState, terrain) -> void:
+	clear()
+	for c in s.roots:
+		var mi := MeshInstance3D.new()
+		mi.mesh = _root_mesh
+		mi.material_override = _root_mat
+		mi.position = _ground(terrain, c, LIFT)
+		add_child(mi)
+	for t in s.towns:
+		if t.alive and t.intent.target != null:
+			_label(terrain, t.intent.target, t.intent.kind, Color("ffd34d"))
+			_line(_ground(terrain, t.home, 0.3), _ground(terrain, t.intent.target, 0.3))
+	for l in s.landings:
+		_label(terrain, l.hex, "landing", Color("ff9a3c"))
+	if preview != null:
+		for c in preview.map.surface:
+			if preview.map.surface[c] == MapData.Surface.SCARRED and s.map.surface[c] != MapData.Surface.SCARRED:
+				_label(terrain, c, "scar", Color("ff5a4d"), LABEL_LIFT, true)
+
+
+func clear() -> void:
+	for n in get_children():
+		n.free()
+
+
+func _ground(terrain, c: Vector2i, lift: float) -> Vector3:
+	var p := Hex.to_world(c)
+	return Vector3(p.x, terrain.height_at(Vector2(p.x, p.z)) + lift, p.z)
+
+
+func _label(terrain, c: Vector2i, text: String, color: Color, lift := LABEL_LIFT, below := false) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.modulate = color
+	l.font_size = 26
+	l.outline_size = 10
+	l.fixed_size = true  # same size on screen at every zoom
+	l.pixel_size = 0.0007
+	if below:
+		l.offset = Vector2(0, -34)  # under an intent word on the same hex
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.position = _ground(terrain, c, lift)
+	add_child(l)
+
+
+func _line(a: Vector3, b: Vector3) -> void:
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_LINES, _line_mat)
+	im.surface_add_vertex(a)
+	im.surface_add_vertex(b)
+	im.surface_end()
+	var mi := MeshInstance3D.new()
+	mi.mesh = im
+	add_child(mi)
