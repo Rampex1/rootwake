@@ -16,13 +16,15 @@ const SHAKE := 0.06  # camera offset at the start of a shake (world units at the
 
 var cam: Camera3D  # shaken by Tremor (set by main; may be null)
 var _puff: GradientTexture2D
+var _balls := {}  # [color, size] -> SphereMesh with its material, shared by every burst of that look
+var _shake: Tween
 
 
 ## What one play shows, in order: the card's effect, then each town's loss. Entries:
 ## {kind: motes|ring|tremor|sprout|mist|flood|text, hex, hexes, text, color}. `before` is the state
 ## before the play (a clone), `after` the state after it; neither is changed.
-static func plan(before: GameState, after: GameState, action: Dictionary) -> Array:
-	var out := []
+static func plan(before: GameState, after: GameState, action: Dictionary) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
 	var c: Variant = action.get("target")
 	if action.get("type") == "growth":
 		var roots: Array = after.roots.keys()
@@ -100,13 +102,28 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 
 ## A short decaying wobble of the camera's offsets, ending at exactly 0.
 func shake(c: Camera3D) -> void:
+	if _shake != null:
+		_shake.kill()
 	var tw := c.create_tween()
+	_shake = tw
 	tw.tween_method(func(t: float):
 		c.h_offset = SHAKE * (1.0 - t) * sin(t * 42.0)
 		c.v_offset = SHAKE * 0.6 * (1.0 - t) * cos(t * 33.0), 0.0, 1.0, 0.35)
 	tw.tween_callback(func():
 		c.h_offset = 0.0
 		c.v_offset = 0.0)
+
+
+## Stops every effect at once (a new game): nothing lingers over the new board.
+func clear() -> void:
+	if _shake != null:
+		_shake.kill()
+		_shake = null
+	if cam != null:
+		cam.h_offset = 0.0
+		cam.v_offset = 0.0
+	for n in get_children():
+		n.free()
 
 
 ## A one-shot burst of small glowing balls.
@@ -130,13 +147,16 @@ func _burst(at: Vector3, color: Color, amount: int, life: float, dir: Vector3, s
 		p.emission_ring_radius = ring
 		p.emission_ring_inner_radius = ring * 0.6
 		p.emission_ring_height = 0.0
-	var mesh := SphereMesh.new()
-	mesh.radius = size
-	mesh.height = size * 2.0
-	mesh.radial_segments = 6
-	mesh.rings = 3
-	mesh.material = _flat(color)
-	p.mesh = mesh
+	var key := [color, size]
+	if not _balls.has(key):
+		var mesh := SphereMesh.new()
+		mesh.radius = size
+		mesh.height = size * 2.0
+		mesh.radial_segments = 6
+		mesh.rings = 3
+		mesh.material = _flat(color)
+		_balls[key] = mesh
+	p.mesh = _balls[key]
 	var fade := Gradient.new()
 	fade.set_color(0, color)
 	fade.set_color(1, Color(color, 0.0))

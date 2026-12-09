@@ -546,6 +546,7 @@ func _init() -> void:
 	_test_settler_playback()
 	_test_settler_playback_review()
 	_test_card_effects()
+	_test_card_effects_review()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -3242,3 +3243,37 @@ func _ce_real_game(E: Variant) -> void:
 	var got: Variant = E.call("plan", before, g.state, _gather())
 	_ce_match(got if got is Array else [], [_ce_e("motes", null, roots), _ce_e("text", roots[0], [], "+%d energy" % Rules.GATHER_ENERGY)],
 		"gather on seed 7")
+
+
+# --- Card effects review: Game.moved (the hexes a call really changed) ---
+
+func _test_card_effects_review() -> void:
+	var found := false
+	for sd in 40:  # a game where Overgrow can hit a farm
+		var g := Game.new()
+		g.start(sd)
+		for i in 4:
+			g.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			g.end_turn()
+		if g.state.phase == GameState.Phase.OVER:
+			continue
+		check(g.act({"type": "growth", "option": "gather"}), "moved fixture: gather (seed %d)" % sd)
+		check(g.moved.is_empty(), "gather moves no hex (got %s)" % [g.moved])
+		var farms := Rules.targets(g.state, {"type": "power", "id": "overgrow"}).filter(func(c): return g.state.owner.has(c))
+		if farms.is_empty():
+			continue
+		var t: Variant = null
+		for c in farms:  # one whose refresh set is wider (a farm nearby), so moved and changed differ
+			g.act({"type": "power", "id": "overgrow", "target": c})
+			if g.changed.size() > 1:
+				t = c
+				break
+			g.undo()
+		if t == null:
+			continue
+		check(g.moved == [t], "overgrow on a farm: moved is just its hex, not its farm neighbours (got %s, changed %s)" % [g.moved, g.changed])
+		check(g.moved.all(func(c): return c in g.changed), "moved ⊆ changed")
+		check(g.undo() and g.moved == [t], "undo: moved is the restored hex (got %s)" % [g.moved])
+		found = true
+		break
+	check(found, "moved fixture: a game with an Overgrow target on a farm")

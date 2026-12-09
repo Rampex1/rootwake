@@ -41,6 +41,7 @@ var _right_from := Vector2.ZERO  # where the right button went down (a click, no
 var _speed := 0  # Hud.SPEEDS index: 1×, 2×, Instant
 var _reduced := false  # reduced motion: no grow / shrink
 var _skip := false  # finish the settlers' turn at once
+var _landings: Array[Dictionary] = []  # cards still in flight: {tw, changed}
 
 @onready var board = $Board
 @onready var rig = $CameraRig
@@ -84,6 +85,8 @@ func _ready() -> void:
 			if not act.get("option", "") in Hud.INSTANT:
 				var ts := Rules.targets(game.state, act)
 				act.target = ts[0] if not ts.is_empty() else null
+				if ts.is_empty():
+					push_warning("--cast: %s has no legal target now" % a.trim_prefix("--cast="))
 			_play(act)
 	for a in OS.get_cmdline_user_args():
 		if a == "--end-turn" and game != null:
@@ -106,6 +109,8 @@ func _ready() -> void:
 
 
 func _generate(seed: int) -> void:
+	_flush_landings()
+	effects.clear()
 	var t0 := Time.get_ticks_usec()
 	_seed = seed
 	game = null
@@ -125,6 +130,8 @@ func _generate(seed: int) -> void:
 
 ## Game mode: a new game on `seed`; the board shows its map (one full build).
 func _start_game(seed: int) -> void:
+	_flush_landings()
+	effects.clear()
 	var t0 := Time.get_ticks_usec()
 	_seed = seed
 	game = Game.new()
@@ -150,31 +157,46 @@ func _play(action: Dictionary) -> void:
 		return
 	_armed = ""
 	var changed := game.changed.duplicate()
+	var moved := game.moved.duplicate()
 	game.changed = []  # refreshed when the card lands
 	var fx := EffectsView.plan(before, game.state, action)
-	if _reduced:
-		_land(game, changed, fx, action)
+	if _reduced or _speed == Hud.SPEEDS.size() - 1:  # no flight
+		_land(changed, moved, fx, action)
 	else:
 		var c: Variant = action.get("target")
 		var to := hud.energy_point() if c == null else cam.unproject_position(EffectsView.ground(board.terrain, c))
 		hud.fly(action.get("option", action.get("id", "")), to)
+		var l := {"changed": changed}
 		var tw := create_tween()
 		tw.tween_interval(Hud.FLY_SECONDS)
-		tw.tween_callback(_land.bind(game, changed, fx, action))
+		tw.tween_callback(func():
+			_landings.erase(l)
+			_land(changed, moved, fx, action))
+		l.tw = tw
+		_landings.append(l)
 	_after()
 
 
-## The played card has landed: refresh what it changed (reading the live map, so an undo in between
-## still ends right) and play its effects.
-func _land(g: Game, changed: Array, fx: Array, action: Dictionary) -> void:
-	if g != game:
-		return  # a new game started meanwhile
+## The played card has landed: refresh what it changed (reading the live map), growing / shrinking
+## only the hexes it really changed, and play its effects.
+func _land(changed: Array, moved: Array, fx: Array, action: Dictionary) -> void:
+	var animate := not _reduced
 	for c in changed:
-		board.refresh(c, not _reduced)
+		board.refresh(c, animate and c in moved)
 	for e in fx:
 		effects.play(e, board.terrain, _reduced)
-	if action.get("id") == "tremor" and not _reduced:
+	if action.get("id") == "tremor" and animate and not action.target in moved:  # a replaced village grows instead
 		board.improvement_view.jolt(action.target)
+
+
+## Cards still in flight land at once, without effects or animation (before an undo, End turn or a
+## new game), so the board never shows a play that was taken back.
+func _flush_landings() -> void:
+	for l in _landings:
+		l.tw.kill()
+		for c in l.changed:
+			board.refresh(c)
+	_landings.clear()
 
 
 ## A card was clicked (or its key pressed): Gather and Awaken play at once, the rest wait for a hex.
@@ -191,6 +213,7 @@ func _card(id: String) -> void:
 func _end_turn() -> void:
 	if game.resolving:
 		return
+	_flush_landings()
 	if _speed == Hud.SPEEDS.size() - 1:  # Instant
 		_end_turn_now()
 	else:
@@ -247,6 +270,7 @@ func _settings(speed: int, reduced: bool) -> void:
 
 
 func _undo() -> void:
+	_flush_landings()
 	game.refusal = "" if game.undo() else "nothing to undo this turn"
 	_armed = ""
 	_after()

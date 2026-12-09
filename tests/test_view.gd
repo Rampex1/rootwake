@@ -228,6 +228,7 @@ func _finish(board) -> void:
 	await _test_settler_playback(board)
 	await _test_settler_playback_review(board)
 	await _test_card_effects(board)
+	await _test_card_effects_review(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1236,3 +1237,185 @@ func _ce_hud() -> void:
 	var r: Rect2 = hud._status.get_global_rect()
 	check(r.size.x > 0.0 and r.has_point(p), "energy_point %s lies inside the status panel %s" % [p, r])
 	hud.queue_free()
+
+
+# --- Card effects review: the chunk skips sprouting hexes, build() drops sprouts, the flying card
+# ignores the mouse, effects live their time, and main: what lands, undo / End turn / new game ---
+
+const HudR = preload("res://scripts/hud.gd")
+
+
+func _ce_instances(sc, k: Vector2i) -> int:
+	var n := 0
+	for mmi in sc._chunk_nodes[k].get_children():
+		n += mmi.multimesh.instance_count
+	return n
+
+
+func _test_card_effects_review(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var sc = board.scatter
+	var tm = board.terrain
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var f: Vector2i = keys.filter(func(h): return m.terrain[h] == T.FOREST and not Scatter.plan(m, tm, h).is_empty())[0]
+	var k := Scatter.chunk_of(f)
+	var others: Array = sc._chunk_hexes[k].filter(func(h): return h != f)
+	var all := 0
+	for h in sc._chunk_hexes[k]:
+		all += Scatter.plan(m, tm, h).size()
+	var mine := Scatter.plan(m, tm, f).size()
+	sc.refresh(f, true)
+	sc.refresh(others[0])
+	check(_ce_instances(sc, k) == all - mine, "a chunk rebuilt while c sprouts leaves c's plants out (%d, want %d)" % [_ce_instances(sc, k), all - mine])
+	await _ce_settle()
+	check(_ce_instances(sc, k) == all, "after the sprout the chunk has c's plants again (%d, want %d)" % [_ce_instances(sc, k), all])
+	sc.refresh(f, true)
+	var h: Node = sc.sprouts[f]
+	board.build(m)
+	check(sc.sprouts.is_empty() and not is_instance_valid(h), "build() frees pending sprouts")
+	root.remove_child(board)
+
+	# the flying card never takes the mouse; an effect lives its time
+	var hud = load(HUD_PATH).new()
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	root.add_child(hud)
+	await process_frame
+	var c: Control = hud.fly("tremor", Vector2(400, 300))
+	var ignore := c.mouse_filter == Control.MOUSE_FILTER_IGNORE
+	for n in c.find_children("*", "Control", true, false):  # hidden ones (the text's scrollbar) get no input
+		ignore = ignore and (n.mouse_filter == Control.MOUSE_FILTER_IGNORE or not n.visible)
+	check(ignore, "the flying card and all its visible parts ignore the mouse")
+	hud.queue_free()
+	var fx = load(CE_PATH).new()
+	root.add_child(fx)
+	fx.play(_ce_entry("motes", Vector2i(0, 0)), board.terrain, false)
+	for tw in get_processed_tweens():
+		tw.custom_step(0.3)
+	await process_frame
+	check(fx.get_child_count() > 0, "a burst is still there 0.3 s in")
+	fx.queue_free()
+	await _ce_settle()
+	await _ce_main()
+
+
+## main.tscn headless: a Game state where Overgrow hits a farm next to another farm, or null.
+func _ce_overgrow_fixture() -> Array:
+	for sd in 60:
+		var g := Game.new()
+		g.start(sd)
+		for i in 4:
+			g.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			g.end_turn()
+		if g.state.phase == GameState.Phase.OVER or not g.act({"type": "growth", "option": "gather"}):
+			continue
+		for t in Rules.targets(g.state, {"type": "power", "id": "overgrow"}):
+			var probe := Game.new()
+			probe.start(sd)
+			for i in 4:
+				probe.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+				probe.end_turn()
+			probe.act({"type": "growth", "option": "gather"})
+			probe.act({"type": "power", "id": "overgrow", "target": t})
+			if probe.changed.any(func(c): return not c in probe.moved and probe.state.map.improvements.has(c)):
+				return [sd, t]
+	return []
+
+
+func _ce_turns(main, sd: int) -> void:
+	main._start_game(sd)
+	for i in 4:
+		main.game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+		main._end_turn_now()
+	main._play({"type": "growth", "option": "gather"})
+	main._flush_landings()
+
+
+func _ce_main() -> void:
+	var fixture := _ce_overgrow_fixture()
+	check(not fixture.is_empty(), "main fixture: Overgrow on a farm with a farm nearby")
+	if fixture.is_empty():
+		return
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._speed = 0
+	main._reduced = false
+	var iv = main.board.improvement_view
+	var t: Vector2i = fixture[1]
+	var og := {"type": "power", "id": "overgrow", "target": t}
+
+	# the card lands: only the hexes it really changed grow / shrink
+	_ce_turns(main, fixture[0])
+	main._play(og)
+	var changed: Array = main._landings[0].changed if not main._landings.is_empty() else []
+	check(not main._landings.is_empty(), "a played card is in flight")
+	for tw in get_processed_tweens():
+		tw.custom_step(HudR.FLY_SECONDS + 0.01)
+	var still := true
+	for c in changed:
+		if not c in main.game.moved and iv.nodes.has(c):
+			still = still and iv.nodes[c].transform.is_equal_approx(Transform3D.IDENTITY)
+	check(still, "landing: farms the play didn't change don't shrink and regrow")
+	check(main.effects.get_child_count() > 0, "landing: the effects play")
+	await _ce_settle()
+
+	# undo before the card lands: no effects, nothing sprouting, the board as before the play
+	_ce_turns(main, fixture[0])
+	main._play(og)
+	check(not main._landings.is_empty(), "undo fixture: the card is in flight")
+	main._undo()
+	for tw in get_processed_tweens():
+		tw.custom_step(HudR.FLY_SECONDS + 0.01)
+	check(main.effects.get_child_count() == 0 and main.board.scatter.sprouts.is_empty(), "undo in flight: the undone play shows nothing")
+	check(main._landings.is_empty(), "undo in flight: no card left in flight")
+	await _ce_settle()
+
+	# Instant speed: no flight, effects at once; a new game clears them
+	main._speed = HudR.SPEEDS.size() - 1
+	main._play(og)
+	check(main._landings.is_empty() and main.effects.get_child_count() > 0, "Instant: the play lands at once")
+	main._start_game(fixture[0])
+	check(main.effects.get_child_count() == 0, "a new game clears running effects")
+	main._speed = 0
+
+	# End turn with a card in flight: it lands at once, without effects
+	_ce_turns(main, fixture[0])
+	main._play(og)
+	main._end_turn()
+	check(main._landings.is_empty() and main.effects.get_child_count() == 0, "End turn in flight: the card lands at once, no effects")
+	main._skip_playback()
+	await _ce_settle()
+
+	# a Tremor that breaks a town: its ruin grows in place, no jolt left behind
+	var broke := false
+	for sd in 40:
+		main._start_game(sd)
+		for i in 3:
+			main.game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			main._end_turn_now()
+		if main.game.state.phase == GameState.Phase.OVER or not main.game.act({"type": "growth", "option": "gather"}):
+			continue
+		var ts := Rules.targets(main.game.state, {"type": "power", "id": "tremor"})
+		if ts.is_empty():
+			continue
+		var home: Vector2i = ts[0]
+		for town in main.game.state.towns:
+			if town.home == home:
+				town.resolve = Rules.TREMOR_DAMAGE
+		main._play({"type": "power", "id": "tremor", "target": home})
+		await _ce_settle()  # the card lands; its landing starts the grow tweens
+		await _ce_settle()
+		check(not iv.nodes.has(home) or iv.nodes[home].transform.is_equal_approx(Transform3D.IDENTITY), "tremor that breaks a town: the ruin ends in place (%s)" % (iv.nodes[home].transform if iv.nodes.has(home) else "none"))
+		broke = true
+		break
+	check(broke, "main fixture: a Tremor target")
+	Engine.time_scale = 1.0
+	main.queue_free()
+	await process_frame

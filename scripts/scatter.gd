@@ -168,6 +168,8 @@ func _build_chunk(k: Vector2i) -> void:
 		_chunk_nodes[k].free()
 	var by_model := {}
 	for c in _chunk_hexes[k]:
+		if sprouts.has(c):
+			continue  # its plants are still growing in as stand-ins; _sprouted adds them
 		for p in plan(map, terrain, c):
 			by_model.get_or_add(p.model, []).append(p)
 	var node := Node3D.new()

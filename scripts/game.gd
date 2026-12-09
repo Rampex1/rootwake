@@ -12,6 +12,7 @@ var snapshot: GameState  # the state at the start of this turn
 var log: Array[Dictionary] = []  # this turn's plays, in order
 var refusal := ""  # why the last refused act was refused
 var changed: Array[Vector2i] = []  # hexes the last call changed on the map, for the view to refresh
+var moved: Array[Vector2i] = []  # of those, the hexes whose surface or improvement really changed (to animate)
 var resolving := false  # End turn is being played back step by step (begin_end_turn .. next_step)
 var step := 0  # the settler step last applied while resolving (0 before the first)
 var _preview: GameState
@@ -28,25 +29,29 @@ func start(seed: int) -> void:
 	log.clear()
 	_preview = null
 	changed = []
+	moved = []
 
 
 ## Plays an action if it is legal; else records why not and changes nothing.
 func act(action: Dictionary) -> bool:
 	refusal = BUSY if resolving else Rules.legal(state, action)
 	changed = []
+	moved = []
 	if refusal != "":
 		return false
 	var before := _look()
 	Rules.apply(state, action)
 	log.append(action.duplicate(true))  # the caller may reuse its dictionary
 	_preview = null
-	changed = _diff(before)
+	moved = _changed_hexes(before)
+	changed = _refresh_set(moved)
 	return true
 
 
 ## Takes back this turn's last play (even one that won the game); never crosses End turn.
 func undo() -> bool:
 	changed = []
+	moved = []
 	if log.is_empty() or resolving:
 		return false
 	var before := _look()
@@ -55,7 +60,8 @@ func undo() -> bool:
 	for a in log:
 		Rules.apply(state, a)
 	_preview = null
-	changed = _diff(before)
+	moved = _changed_hexes(before)
+	changed = _refresh_set(moved)
 	return true
 
 
@@ -90,7 +96,7 @@ func next_step() -> Dictionary:
 	step += 1
 	Rules.settle(state, step)
 	var hexes := _changed_hexes(before)
-	var r := {"step": step, "events": state.events.slice(n), "hexes": hexes, "changed": _diff(before)}
+	var r := {"step": step, "events": state.events.slice(n), "hexes": hexes, "changed": _refresh_set(hexes)}
 	if step == Rules.SETTLER_STEPS or (step == 6 and state.phase == GameState.Phase.OVER):
 		resolving = false
 		_finish(_turn_before)
@@ -99,6 +105,7 @@ func next_step() -> Dictionary:
 
 func _may_end() -> bool:
 	changed = []
+	moved = []
 	if resolving:
 		refusal = BUSY
 		return false
@@ -113,7 +120,8 @@ func _finish(before: Dictionary) -> void:
 	log.clear()
 	_preview = null
 	refusal = ""
-	changed = _diff(before)
+	moved = _changed_hexes(before)
+	changed = _refresh_set(moved)
 
 
 ## What End turn would do, on a copy (cached until the next act, undo or end turn). While End turn
@@ -137,6 +145,7 @@ func add_energy(n: int) -> void:
 	_preview = null
 	refusal = ""
 	changed = []
+	moved = []
 
 
 ## Each hex's surface and improvement, by value.
@@ -162,8 +171,13 @@ func _changed_hexes(before: Dictionary) -> Array[Vector2i]:
 
 ## The hexes to refresh: those that differ from `before`, plus complete farms within 2 (windmill neighbors).
 func _diff(before: Dictionary) -> Array[Vector2i]:
+	return _refresh_set(_changed_hexes(before))
+
+
+## `moved` plus the complete farms within 2 of them (their windmill may move).
+func _refresh_set(moved: Array[Vector2i]) -> Array[Vector2i]:
 	var out := {}
-	for c in _changed_hexes(before):
+	for c in moved:
 		out[c] = true
 	for c in out.keys():
 		for q in range(-2, 3):
