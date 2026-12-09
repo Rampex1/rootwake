@@ -16,7 +16,7 @@ const START_POWERS: Array[String] = ["tremor", "overgrow"]
 const DRAFT: Array[String] = ["mist", "flood"]
 const WAVES := [[1, 1], [3, 1], [5, 1], [8, 1]]  # [turn, towns]; each lands at the end of its turn
 const LANDING_SPACING := 3  # hexes between a landing and any town or same-wave landing
-const MAX_RESOLVE := 4
+const MAX_RESOLVE := 5
 const SOIL := [T.FOREST, T.MEADOW, T.HILLS]  # the terrain settlers work; roots live only here
 const FARM := "farm"  # intent kinds
 const CLEAR := "clear"
@@ -345,7 +345,9 @@ static func legal(s: GameState, a: Dictionary) -> String:
 		return "%s is not awakened" % id
 	if cost(s, id) > s.energy:
 		return "not enough energy"
-	if not c is Vector2i or not m.terrain.has(c) or not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
+	if not c is Vector2i or not m.terrain.has(c):
+		return "target a hex on the map"
+	if not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
 		return "out of range: target a hex within %d of a root" % RANGE
 	match id:
 		"tremor":

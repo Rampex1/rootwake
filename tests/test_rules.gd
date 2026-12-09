@@ -90,7 +90,7 @@ func _init() -> void:
 	check(Rules.DRAFT == ["mist", "flood"], "DRAFT")
 	check(Rules.WAVES == [[1, 1], [3, 1], [5, 1], [8, 1]], "WAVES")
 	check(Rules.LANDING_SPACING == 3, "LANDING_SPACING")
-	check(Rules.MAX_RESOLVE == 4, "MAX_RESOLVE")
+	check(Rules.MAX_RESOLVE == 5, "MAX_RESOLVE")
 
 	# 1. bare maps: no settlements, same terrain as the demo map
 	for s in 10:
@@ -2015,17 +2015,18 @@ func _g4_reuse() -> void:
 	# the same town twice, with exactly enough energy for 1 + 2
 	var s := _g3_town_map()
 	s.energy = 3
+	s.towns[0].resolve = 4  # two tremors take it to 0
 	check(Rules.cost(s, "tremor") == 1, "cost: first tremor 1")
 	Rules.apply(s, _pw("tremor", HOME))
 	check(s.energy == 2, "reuse: first tremor pays 1 (energy %d)" % s.energy)
 	check(s.used == ["tremor"], "reuse: used after one tremor (got %s)" % [s.used])
-	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 2 and s.towns[0].alive, "reuse: first tremor -2")
+	check(s.towns[0].resolve == 2 and s.towns[0].alive, "reuse: first tremor -2")
 	check(Rules.cost(s, "tremor") == 2, "cost: second tremor 2")
 	check(Rules.legal(s, _pw("tremor", HOME)) == "", "reuse: a second tremor this turn is legal (got %s)" % Rules.legal(s, _pw("tremor", HOME)))
 	Rules.apply(s, _pw("tremor", HOME))
 	check(s.energy == 0, "reuse: second tremor pays 2 (energy %d)" % s.energy)
 	check(s.used == ["tremor", "tremor"], "reuse: used holds tremor twice (got %s)" % [s.used])
-	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 4 and not s.towns[0].alive, "reuse: second tremor -2 more; at 0 the town leaves")
+	check(s.towns[0].resolve == 0 and not s.towns[0].alive, "reuse: second tremor -2 more; at 0 the town leaves")
 
 	# costs 1, 2, 3 as uses grow; the raised cost refuses one short; other powers unaffected
 	var g: Game = _g3_game(_g4_three_towns())
@@ -2081,7 +2082,7 @@ func _g4_range() -> void:
 	check("out of range" in why, "overgrow on a farm 3 from a root: out of range (got %s)" % why)
 	check(not s.map.terrain.has(Vector2i(-2, 2)) and Hex.distance(Vector2i(0, 0), Vector2i(-2, 2)) == 2, "fixture: (-2, 2) is 2 away, off the map")
 	why = Rules.legal(s, _pw("tremor", Vector2i(-2, 2)))
-	check("out of range" in why, "a target off the map is out of range (got %s)" % why)
+	check("on the map" in why, "a target off the map is refused as off the map (got %s)" % why)
 	Rules.apply(s, _pw("tremor", Vector2i(2, 0)))
 	check(s.towns[0].resolve == Rules.MAX_RESOLVE - 2 and s.towns[0].hit, "tremor 2 away hits the town")
 	var o := _g4_range_map()
