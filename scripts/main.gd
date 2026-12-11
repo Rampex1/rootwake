@@ -1,5 +1,5 @@
 extends Node3D
-## Sandbox (demo island: hover and select tiles) and, after N, game mode: a rules-engine game
+## Sandbox (demo island: hover and select tiles) and, after N (or P: a playtest), game mode: a rules-engine game
 ## played with the card HUD (hud.gd) or keys 1-7, Backspace, Enter (design: research/design/rules-engine.md §5.6).
 ## Screenshot mode for automated checks: godot --path . -- --shot=/abs/out.png [--zoom=9]
 ##   [--game=SEED] starts game mode on that seed; [--auto=N] then plays N turns (Awaken on the first
@@ -16,15 +16,17 @@ const Island = preload("res://scripts/island.gd")
 const Game = preload("res://scripts/game.gd")
 const GameState = preload("res://scripts/game_state.gd")
 const Rules = preload("res://scripts/rules.gd")
+const Hex = preload("res://scripts/hex.gd")
 const MarkerView = preload("res://scripts/marker_view.gd")
 const Hud = preload("res://scripts/hud.gd")
 const EffectsView = preload("res://scripts/effects_view.gd")
-const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game"
+const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game    P: playtest"
 
 const RADIUS := 9
 const STEP_SECONDS := 0.8  # each settler step's beat at 1× (steps that change nothing are skipped)
 const SETTINGS := "user://settings.cfg"
 const BUILD_BUDGET_MS := 1200.0
+const PLAYTEST_ZOOM := 12.0
 
 var map: MapData
 var _seed := 7
@@ -128,14 +130,20 @@ func _generate(seed: int) -> void:
 	_update_info()
 
 
-## Game mode: a new game on `seed`; the board shows its map (one full build).
-func _start_game(seed: int) -> void:
+## Game mode: a new game on `seed`; the board shows its map (one full build). `playtest`: a
+## prepared mid-game position where every card can be tried (Game.start_playtest).
+func _start_game(seed: int, playtest := false) -> void:
 	_flush_landings()
 	effects.clear()
 	var t0 := Time.get_ticks_usec()
 	_seed = seed
 	game = Game.new()
-	game.start(seed)
+	if playtest:
+		game.start_playtest(seed)
+		_seed = game.state.seed  # the seed it settled on (often the next one that works), so N stays on this island
+		rig.focus(Hex.to_world(game.playtest_focus), PLAYTEST_ZOOM)  # the town every power can reach
+	else:
+		game.start(seed)
 	map = game.state.map
 	board.build(map)
 	_build_ms = (Time.get_ticks_usec() - t0) / 1000.0
@@ -372,9 +380,9 @@ func _unhandled_input(e: InputEvent) -> void:
 
 func _key(k: Key) -> void:
 	if game != null and game.resolving:  # Space / Esc / Enter skip the settlers' turn; R / N first finish it
-		if k in [KEY_SPACE, KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_R, KEY_N]:
+		if k in [KEY_SPACE, KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_R, KEY_N, KEY_P]:
 			_skip_playback()
-		if not k in [KEY_R, KEY_N, KEY_G]:
+		if not k in [KEY_R, KEY_N, KEY_P, KEY_G]:
 			return
 	match k:
 		KEY_R:
@@ -387,6 +395,8 @@ func _key(k: Key) -> void:
 			board.set_grid(_grid)
 		KEY_N:
 			_start_game(_seed)
+		KEY_P:
+			_start_game(_seed, true)
 	if game == null:
 		return
 	match k:

@@ -450,7 +450,7 @@ func _status_text(g) -> String:
 	var s: GameState = g.state
 	var over := s.phase == GameState.Phase.OVER
 	var phase: String = GameState.Phase.keys()[s.phase]
-	var out := "[color=#b9d7a8]SEED %d[/color]\n[font_size=24][b]Turn %d[/b][/font_size] of %d   [color=#9fd38a]%s[/color]\n" % [s.seed, s.turn, Rules.LAST_TURN, phase]
+	var out := ("[color=#ffd34d]PLAYTEST[/color] · " if g.playtest else "") + "[color=#b9d7a8]SEED %d[/color]\n[font_size=24][b]Turn %d[/b][/font_size] of %d   [color=#9fd38a]%s[/color]\n" % [s.seed, s.turn, Rules.LAST_TURN, phase]
 	var next := "" if over or g.resolving else "  [color=#9fd38a]+%d next turn[/color]" % (g.preview().energy - s.energy)
 	out += "Energy [b]%d[/b]%s\n" % [s.energy, next]
 	var sl := Rules.scar_land(s)
@@ -473,5 +473,5 @@ func _status_text(g) -> String:
 		out += "\n[b]GAME OVER: %s[/b] (%s)\n" % [GameState.Result.keys()[s.result], s.reason]
 	if g.refusal != "":
 		out += "\n[color=#ff9a8a]%s[/color]\n" % g.refusal
-	out += "\n[color=#7d7868][font_size=12]WASD / right-drag pan · wheel zoom · Q/E rotate · N new game[/font_size][/color]"
+	out += "\n[color=#7d7868][font_size=12]WASD / right-drag pan · wheel zoom · Q/E rotate · N new game · P playtest[/font_size][/color]"
 	return out

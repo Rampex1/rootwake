@@ -15,6 +15,8 @@ var changed: Array[Vector2i] = []  # hexes the last call changed on the map, for
 var moved: Array[Vector2i] = []  # of those, the hexes whose surface or improvement really changed (to animate)
 var resolving := false  # End turn is being played back step by step (begin_end_turn .. next_step)
 var step := 0  # the settler step last applied while resolving (0 before the first)
+var playtest := false  # started by start_playtest: a prepared position for trying cards
+var playtest_focus := Vector2i.ZERO  # in a playtest: the home of the town whose farm or camp Flood can hit
 var _preview: GameState
 var _turn_before: Dictionary  # the look when begin_end_turn started
 
@@ -24,12 +26,84 @@ const BUSY := "the settlers are still moving"
 func start(seed: int) -> void:
 	resolving = false
 	step = 0
+	playtest = false
+	playtest_focus = Vector2i.ZERO
 	state = Rules.new_game(seed)
 	snapshot = state.clone()
 	log.clear()
 	_preview = null
 	changed = []
 	moved = []
+
+
+const PLAYTEST_ENERGY := 99
+const PLAYTEST_TURNS := 4  # instant turns before the position is taken (towns have landed and farm)
+const PLAYTEST_TRIES := 50
+
+
+## Playtest: a mid-game position on `seed` (or the next seed that works) where every power can be
+## tried at once: 4 turns played (Awaken, Awaken, Gather, Gather), a root next to each live town,
+## 99 energy. Kept only if every live town has a root in range, Spread and every power have a
+## target (after Gather) and a Flood target touches a town's farm or camp; otherwise the last try is
+## kept as it is (ponytail: unreached in seeds 0-59, at most 5 skipped of PLAYTEST_TRIES).
+func start_playtest(seed: int) -> void:
+	for sd in range(seed, seed + PLAYTEST_TRIES):
+		start(sd)
+		for i in PLAYTEST_TURNS:
+			act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			end_turn()
+		if state.phase == GameState.Phase.OVER:
+			continue
+		for t in state.towns:
+			if t.alive:
+				var c: Variant = _free_soil_near(t.home)
+				if c != null:
+					state.roots[c] = true
+		state.energy = PLAYTEST_ENERGY
+		snapshot = state.clone()
+		log.clear()
+		_preview = null
+		changed = []
+		moved = []
+		playtest = true
+		if _playtest_ok():
+			return
+
+
+## The nearest soil hex to `c` (within Rules.RANGE) a root could grow on and no town is about to
+## work (it would be torn on the first End turn), or null.
+func _free_soil_near(c: Vector2i) -> Variant:
+	var m := state.map
+	var best: Variant = null
+	var planned := state.towns.filter(func(t): return t.alive).map(func(t): return t.intent.get("target"))
+	for h in m.terrain:
+		var d := Hex.distance(h, c)
+		if d == 0 or d > Rules.RANGE or state.roots.has(h) or m.improvements.has(h) or h in planned:
+			continue
+		if not Rules.is_soil(m, h) or m.surface[h] != MapData.Surface.NATURAL:
+			continue
+		if best == null or d < Hex.distance(best, c) or (d == Hex.distance(best, c) and h < best):
+			best = h
+	return best
+
+
+func _playtest_ok() -> bool:
+	for t in state.towns:
+		if t.alive and not state.roots.keys().any(func(r): return Hex.distance(r, t.home) <= Rules.RANGE):
+			return false
+	if Rules.targets(state, {"type": "growth", "option": "spread"}).is_empty():
+		return false
+	var s := state.clone()
+	Rules.apply(s, {"type": "growth", "option": "gather"})
+	for id in ["tremor", "overgrow", "mist", "flood"]:
+		if Rules.targets(s, {"type": "power", "id": id}).is_empty():
+			return false
+	for c in Rules.targets(s, {"type": "power", "id": "flood"}):
+		for q in [c] + Hex.neighbors(c):
+			if s.owner.has(q):
+				playtest_focus = s.towns[s.owner[q]].home
+				return true
+	return false
 
 
 ## Plays an action if it is legal; else records why not and changes nothing.

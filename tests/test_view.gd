@@ -1461,6 +1461,11 @@ func _test_playtest_main() -> void:
 	check(main.game != null and main.game.get("playtest") == true, "P on the demo island starts a playtest")
 	check(main.game != null and main.game.state.digest() == want, "P on the demo island: the playtest of the current seed")
 	check(main.game != null and _pt_status(main).begins_with("PLAYTEST"), "playtest: status starts with PLAYTEST (got %s)" % (_pt_status(main).left(20) if main.game != null else "no game"))
+	if main.game != null:  # the camera goes to the town every power can reach
+		var f: Vector2i = main.game.playtest_focus
+		var at := Hex.to_world(f)
+		check(main.game.state.towns.any(func(t): return t.alive and t.home == f), "playtest focus is a live town's home (%s)" % f)
+		check(main.rig._target_pos.distance_to(Vector3(at.x, 0, at.z).limit_length(main.rig.bounds)) < 0.01, "playtest: the camera heads for that town (%s, town at %s)" % [main.rig._target_pos, at])
 
 	# P from a running playtest: a fresh one
 	if main.game != null:
@@ -1480,5 +1485,16 @@ func _test_playtest_main() -> void:
 	await process_frame
 	check(main.game != null and main.game.get("playtest") == true and main.game.state.digest() == want, "P in a normal game starts a playtest of the current seed")
 	check(_pt_status(main).begins_with("PLAYTEST"), "P in a normal game: status starts with PLAYTEST (got %s)" % _pt_status(main).left(20))
+
+	# P while the settlers' turn plays: it finishes, then a fresh playtest
+	main._speed = 0
+	main._key(KEY_N)
+	main.game.act({"type": "growth", "option": "gather"})
+	main._end_turn()
+	check(main.game.resolving, "P-in-playback fixture: the settlers' turn is playing")
+	var old = main.game
+	main._key(KEY_P)
+	await process_frame
+	check(main.game != old and main.game.get("playtest") == true and not main.game.resolving, "P during the settlers' turn: finishes it, then a playtest")
 	main.queue_free()
 	await process_frame

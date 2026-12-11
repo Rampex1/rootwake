@@ -3300,6 +3300,13 @@ func _test_playtest() -> void:
 		for id in ALL_POWERS:
 			check(id in s.powers, "playtest owns %s (seed %d, powers %s)" % [id, sd, s.powers])
 		check(s.towns.any(func(t): return t.alive), "playtest has a live town (seed %d)" % sd)
+		for r in s.roots:  # placed roots are legal ones
+			check(Rules.is_soil(s.map, r) and s.map.surface[r] == MapData.Surface.NATURAL and not s.map.improvements.has(r),
+				"playtest: root %s is on untouched soil (seed %d)" % [r, sd])
+		for t in s.towns.filter(func(t): return t.alive):
+			check(s.roots.keys().any(func(r): return Hex.distance(r, t.home) <= Rules.RANGE), "playtest: a root within range of town %d (seed %d)" % [t.id, sd])
+		var f: Vector2i = g.get("playtest_focus")
+		check(s.towns.any(func(t): return t.alive and t.home == f), "playtest focus %s is a live town's home (seed %d)" % [f, sd])
 		check(not Rules.targets(s, {"type": "growth", "option": "spread"}).is_empty(), "playtest: Spread has a target (seed %d)" % sd)
 		var g2 := Game.new()
 		g2.call("start_playtest", sd)
@@ -3310,6 +3317,8 @@ func _test_playtest() -> void:
 		var floods := Rules.targets(s, {"type": "power", "id": "flood"})
 		check(floods.any(func(c): return s.owner.has(c) or Hex.neighbors(c).any(func(q): return s.owner.has(q))),
 			"playtest: a Flood target has a town farm or camp on or next to it (seed %d)" % sd)
+		check(floods.any(func(c): return ([c] + Hex.neighbors(c)).any(func(q): return s.owner.has(q) and s.towns[s.owner[q]].home == f)),
+			"playtest: Flood can hit a farm or camp of the focus town (seed %d)" % sd)
 		if floods.is_empty():
 			continue
 		var after_gather := s.digest()
