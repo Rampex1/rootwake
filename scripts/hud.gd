@@ -10,6 +10,8 @@ signal played(id: String)
 signal end_turn
 signal undo
 signal settings_changed(speed: int, reduced: bool)  # speed: index into SPEEDS
+signal cue(name: String)  # a sound for main to play (sound.gd)
+signal levels_changed(music: float, sfx: float)  # linear 0..1
 
 const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
 const GROWTH := ["gather", "awaken", "spread"]
@@ -39,6 +41,8 @@ var end_button := Button.new()
 var undo_button := Button.new()
 var speed_button := Button.new()
 var motion_check := CheckButton.new()
+var music_slider := HSlider.new()
+var sound_slider := HSlider.new()
 var _speed := 0  # SPEEDS index
 
 var _serif := SystemFont.new()
@@ -142,6 +146,28 @@ func _init() -> void:
 	buttons.offset_bottom = -16
 	buttons.add_theme_constant_override("separation", 8)
 	root.add_child(buttons)
+	for pair in [["Music", music_slider], ["Sound", sound_slider]]:
+		var row := HBoxContainer.new()
+		var l := Label.new()
+		l.text = pair[0]
+		l.custom_minimum_size.x = 56
+		l.add_theme_font_size_override("font_size", 13)
+		l.add_theme_color_override("font_color", Color("f3efe2"))
+		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+		l.add_theme_constant_override("outline_size", 4)
+		var sl: HSlider = pair[1]
+		sl.min_value = 0.0
+		sl.max_value = 1.0
+		sl.step = 0.01
+		sl.value = 1.0
+		sl.focus_mode = Control.FOCUS_NONE
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sl.tooltip_text = "%s volume (M mutes everything)" % pair[0]
+		sl.value_changed.connect(func(_v): levels_changed.emit(music_slider.value, sound_slider.value))
+		row.add_child(l)
+		row.add_child(sl)
+		buttons.add_child(row)
 	speed_button.text = "Speed: " + SPEEDS[0]
 	speed_button.tooltip_text = "How fast the settlers' turn plays back"
 	motion_check.text = "Reduced motion"
@@ -321,6 +347,12 @@ func show_settings(speed: int, reduced: bool) -> void:
 	motion_check.set_pressed_no_signal(reduced)
 
 
+## Shows the volume levels without emitting levels_changed.
+func show_levels(music: float, sfx: float) -> void:
+	music_slider.set_value_no_signal(music)
+	sound_slider.set_value_no_signal(sfx)
+
+
 func _emit_settings() -> void:
 	settings_changed.emit(_speed, motion_check.button_pressed)
 
@@ -335,6 +367,8 @@ func set_armed(id: String) -> void:
 
 
 func hover(id: String) -> void:
+	if id != "" and id != _hovered:
+		cue.emit("hover")
 	_hovered = id
 	_lift()
 	_zoom.visible = id != "" and _state != null
@@ -473,5 +507,5 @@ func _status_text(g) -> String:
 		out += "\n[b]GAME OVER: %s[/b] (%s)\n" % [GameState.Result.keys()[s.result], s.reason]
 	if g.refusal != "":
 		out += "\n[color=#ff9a8a]%s[/color]\n" % g.refusal
-	out += "\n[color=#7d7868][font_size=12]WASD / right-drag pan · wheel zoom · Q/E rotate · N new game · P playtest[/font_size][/color]"
+	out += "\n[color=#7d7868][font_size=12]WASD / right-drag pan · wheel zoom · Q/E rotate · N new game · P playtest · M mute[/font_size][/color]"
 	return out

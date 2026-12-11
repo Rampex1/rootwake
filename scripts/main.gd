@@ -20,7 +20,8 @@ const Hex = preload("res://scripts/hex.gd")
 const MarkerView = preload("res://scripts/marker_view.gd")
 const Hud = preload("res://scripts/hud.gd")
 const EffectsView = preload("res://scripts/effects_view.gd")
-const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game    P: playtest"
+const Sound = preload("res://scripts/sound.gd")
+const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game    P: playtest    M: mute"
 
 const RADIUS := 9
 const STEP_SECONDS := 0.8  # each settler step's beat at 1× (steps that change nothing are skipped)
@@ -38,11 +39,16 @@ var game: Game  # null in the sandbox
 var markers := MarkerView.new()
 var hud := Hud.new()
 var effects := EffectsView.new()
+var sound := Sound.new()
+var _music := 0.6  # volume levels, linear 0..1
+var _sfx := 0.8
+var _muted := false
 var _armed := ""  # the card waiting for a target hex ("" for none)
 var _right_from := Vector2.ZERO  # where the right button went down (a click, not a drag, cancels)
 var _speed := 0  # Hud.SPEEDS index: 1×, 2×, Instant
 var _reduced := false  # reduced motion: no grow / shrink
 var _skip := false  # finish the settlers' turn at once
+var _abandon := false  # the turn is finished only to start another game: no closing sound
 var _landings: Array[Dictionary] = []  # cards still in flight: {tw, changed}
 
 @onready var board = $Board
@@ -61,11 +67,19 @@ func _ready() -> void:
 	hud.end_turn.connect(_end_turn)
 	hud.undo.connect(_undo)
 	hud.settings_changed.connect(_settings)
+	add_child(sound)
+	hud.cue.connect(sound.cue)
+	hud.levels_changed.connect(_levels)
 	var cf := ConfigFile.new()
 	if cf.load(SETTINGS) == OK:
 		_speed = clampi(int(cf.get_value("playback", "speed", 0)), 0, Hud.SPEEDS.size() - 1)
 		_reduced = bool(cf.get_value("playback", "reduced_motion", false))
+		_music = clampf(float(cf.get_value("audio", "music", _music)), 0.0, 1.0)
+		_sfx = clampf(float(cf.get_value("audio", "sfx", _sfx)), 0.0, 1.0)
+		_muted = bool(cf.get_value("audio", "muted", false))
 	hud.show_settings(_speed, _reduced)
+	hud.show_levels(_music, _sfx)
+	sound.set_levels(_music, _sfx, _muted)
 	for l in [info, help]:
 		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
 		l.add_theme_constant_override("outline_size", 6)
@@ -77,7 +91,7 @@ func _ready() -> void:
 		if a.begins_with("--auto=") and game != null:
 			for i in a.trim_prefix("--auto=").to_int():  # instant: no flights or effects
 				game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
-				_end_turn_now()
+				_end_turn_now(false)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--arm=") and game != null and a.trim_prefix("--arm=") in Hud.IDS:
 			_card(a.trim_prefix("--arm="))
@@ -168,6 +182,9 @@ func _play(action: Dictionary) -> void:
 	var moved := game.moved.duplicate()
 	game.changed = []  # refreshed when the card lands
 	var fx := EffectsView.plan(before, game.state, action)
+	sound.cue("fly")
+	if before.result == GameState.Result.NONE and game.state.result != GameState.Result.NONE:
+		fx.append({"kind": "result", "result": game.state.result})  # the play ended the game: its sound on landing
 	if _reduced or _speed == Hud.SPEEDS.size() - 1:  # no flight
 		_land(changed, moved, fx, action)
 	else:
@@ -191,8 +208,17 @@ func _land(changed: Array, moved: Array, fx: Array, action: Dictionary) -> void:
 	var animate := not _reduced
 	for c in changed:
 		board.refresh(c, animate and c in moved)
+	var cues := []
 	for e in fx:
+		if e.kind == "result":
+			cues.append(Sound.for_result(e.result))
+			continue
 		effects.play(e, board.terrain, _reduced)
+		var n := Sound.for_effect(e)
+		if n != "" and not n in cues:  # one sound per kind: five bursts of motes are one chime
+			cues.append(n)
+	for n in cues:
+		sound.cue(n)
 	if action.get("id") == "tremor" and animate and not action.target in moved:  # a replaced village grows instead
 		board.improvement_view.jolt(action.target)
 
@@ -211,6 +237,8 @@ func _flush_landings() -> void:
 func _card(id: String) -> void:
 	var r := Hud.click(game.state, _armed, id)
 	game.refusal = r.refusal
+	if r.play == null and r.armed != _armed:
+		sound.cue("pick" if r.armed != "" else "cancel")
 	_armed = r.armed
 	if r.play != null:
 		_play(r.play)
@@ -228,10 +256,18 @@ func _end_turn() -> void:
 		_play_settlers()
 
 
-func _end_turn_now() -> void:
+func _end_turn_now(cue := true) -> void:
 	if game.end_turn():
 		_armed = ""
+		if cue:
+			_turn_over_cue()
 	_after()
+
+
+## The sound that closes a settlers' turn: the game's result if it just ended, else the new turn's bell.
+func _turn_over_cue() -> void:
+	var r := Sound.for_result(game.state.result)
+	sound.cue(r if r != "" else "bell")
 
 
 ## End turn played back one settler step at a time: each step's buildings grow in / shrink away
@@ -244,8 +280,15 @@ func _play_settlers() -> void:
 	_armed = ""
 	_skip = false
 	Engine.time_scale = 2.0 if _speed == 1 else 1.0
+	sound.cue("click")
+	sound.set_tense(true)
+	var closed := false  # the turn's closing sound (bell or result) has played
 	while g == game and g.resolving:
 		var r := g.next_step()
+		if not _skip:
+			for n in Sound.for_step(r.step, r.events, g.state.result):
+				sound.cue(n)
+				closed = closed or n in ["bell", "win", "lose"]
 		for c in r.changed:
 			board.refresh(c, not (_skip or _reduced) and c in r.hexes)
 		g.changed = []  # refreshed above
@@ -255,6 +298,10 @@ func _play_settlers() -> void:
 			tw.tween_interval(STEP_SECONDS)
 			await tw.finished
 	Engine.time_scale = 1.0
+	sound.set_tense(false)
+	if g == game and not closed and not _abandon:  # skipped: no step sounds, but the turn still closes with one
+		_turn_over_cue()
+	_abandon = false
 
 
 ## Finishes every running animation and the settlers' turn without further beats.
@@ -271,15 +318,33 @@ func _settings(speed: int, reduced: bool) -> void:
 		Engine.time_scale = 2.0 if speed == 1 else 1.0
 		if speed == Hud.SPEEDS.size() - 1:
 			_skip_playback()
+	_save_settings()
+
+
+## Volume sliders (linear 0..1).
+func _levels(music: float, sfx: float) -> void:
+	_music = music
+	_sfx = sfx
+	sound.set_levels(_music, _sfx, _muted)
+	_save_settings()
+
+
+func _save_settings() -> void:
 	var cf := ConfigFile.new()
-	cf.set_value("playback", "speed", speed)
-	cf.set_value("playback", "reduced_motion", reduced)
+	cf.set_value("playback", "speed", _speed)
+	cf.set_value("playback", "reduced_motion", _reduced)
+	cf.set_value("audio", "music", _music)
+	cf.set_value("audio", "sfx", _sfx)
+	cf.set_value("audio", "muted", _muted)
 	cf.save(SETTINGS)
 
 
 func _undo() -> void:
 	_flush_landings()
-	game.refusal = "" if game.undo() else "nothing to undo this turn"
+	var ok := game.undo()
+	game.refusal = "" if ok else "nothing to undo this turn"
+	if ok:
+		sound.cue("undo")
 	_armed = ""
 	_after()
 
@@ -381,8 +446,9 @@ func _unhandled_input(e: InputEvent) -> void:
 func _key(k: Key) -> void:
 	if game != null and game.resolving:  # Space / Esc / Enter skip the settlers' turn; R / N first finish it
 		if k in [KEY_SPACE, KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_R, KEY_N, KEY_P]:
+			_abandon = k in [KEY_R, KEY_N, KEY_P]
 			_skip_playback()
-		if not k in [KEY_R, KEY_N, KEY_P, KEY_G]:
+		if not k in [KEY_R, KEY_N, KEY_P, KEY_G, KEY_M]:
 			return
 	match k:
 		KEY_R:
@@ -393,6 +459,10 @@ func _key(k: Key) -> void:
 		KEY_G:
 			_grid = not _grid
 			board.set_grid(_grid)
+		KEY_M:
+			_muted = not _muted
+			sound.set_levels(_music, _sfx, _muted)
+			_save_settings()
 		KEY_N:
 			_start_game(_seed)
 		KEY_P:
@@ -424,4 +494,5 @@ func _update_info() -> void:
 func _disarm() -> void:
 	if _armed != "":
 		_armed = ""
+		sound.cue("cancel")
 		_after()

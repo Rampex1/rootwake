@@ -1760,7 +1760,9 @@ func _snd_main() -> void:
 	if snd != null:
 		check(snd.get("tense") == false, "main: music relaxes after the settlers' turn")
 
-	# M toggles mute (Master bus)
+	# M toggles mute (Master bus); start unmuted whatever the user's settings file says
+	main._muted = false
+	AudioServer.set_bus_mute(0, false)
 	main._key(KEY_M)
 	check(main.get("_muted") == true and AudioServer.is_bus_mute(0), "M mutes (main._muted %s, Master mute %s)" % [main.get("_muted"), AudioServer.is_bus_mute(0)])
 	main._key(KEY_M)
@@ -1775,7 +1777,20 @@ func _snd_main() -> void:
 		check(_snd_near(float(cf.get_value("audio", "music", -1.0)), 0.3, 0.001), "settings: audio/music 0.3 (got %s)" % [cf.get_value("audio", "music", null)])
 		check(_snd_near(float(cf.get_value("audio", "sfx", -1.0)), 0.6, 0.001), "settings: audio/sfx 0.6 (got %s)" % [cf.get_value("audio", "sfx", null)])
 		check(cf.has_section_key("audio", "muted"), "settings: audio/muted is saved")
+		var again = load("res://main.tscn").instantiate()  # a reload reads them back
+		root.add_child(again)
+		await process_frame
+		for tw in get_processed_tweens():  # the first game's music ramps share the bus: finish them
+			tw.custom_step(5.0)
+		again.sound.set_levels(again._music, again._sfx, again._muted)
+		check(_snd_near(again._music, 0.3, 0.001) and _snd_near(again._sfx, 0.6, 0.001) and again._muted == main._muted,
+			"settings reload: levels %s / %s, muted %s" % [again._music, again._sfx, again._muted])
+		check(_snd_near(AudioServer.get_bus_volume_db(mi), linear_to_db(0.3), 0.01), "settings reload: Music bus at the saved level (%s dB)" % AudioServer.get_bus_volume_db(mi))
+		again.queue_free()
+		await process_frame
 		main._levels(music0, sfx0)
+	if snd != null:
+		await _snd_review(main, snd)
 
 	# restore: mute off, the settings file as it was
 	AudioServer.set_bus_mute(0, false)
@@ -1785,3 +1800,84 @@ func _snd_main() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SND_SETTINGS))
 	main.queue_free()
 	await process_frame
+
+
+## Review follow-ups: which cues fire when, and the tense level with a moving slider.
+func _snd_review(main, snd) -> void:
+	var settle := func():
+		main._skip_playback()
+		for i in 300:
+			if not main.game.resolving:
+				break
+			await process_frame
+	# a skipped settlers' turn: no step sounds, one closing bell
+	main._key(KEY_N)
+	main._speed = 0
+	main.game.act({"type": "growth", "option": "gather"})
+	main._end_turn()  # plays up to the first step with something to show (steps with nothing don't wait)
+	snd.played.clear()
+	main._skip_playback()
+	await settle.call()
+	check(snd.played == ["bell"], "skipped settlers' turn: after the skip no step sounds, one bell (played %s)" % [snd.played])
+	# Instant End turn: just the bell
+	main._speed = HudR.SPEEDS.size() - 1
+	main.game.act({"type": "growth", "option": "gather"})
+	snd.played.clear()
+	main._end_turn()
+	check(snd.played == ["bell"], "Instant End turn: only the bell (played %s)" % [snd.played])
+	# M works while the settlers move; N during playback starts a game without the old turn's bell
+	main._speed = 0
+	main.game.act({"type": "growth", "option": "gather"})
+	main._end_turn()
+	main._key(KEY_M)
+	check(main._muted and AudioServer.is_bus_mute(0) and main.game.resolving, "M during the settlers' turn mutes (and doesn't end the turn)")
+	main._key(KEY_M)
+	snd.played.clear()
+	main._key(KEY_N)
+	await process_frame
+	check(not snd.played.has("bell"),
+		"N during the settlers' turn: no bell for the abandoned turn (played %s)" % [snd.played])
+	check(snd.tense == false, "N during the settlers' turn: the music relaxes")
+	# pick, cancel, undo
+	main._speed = HudR.SPEEDS.size() - 1
+	main._key(KEY_P)
+	await process_frame
+	main._play({"type": "growth", "option": "gather"})
+	snd.played.clear()
+	main._card("tremor")
+	main._disarm()
+	main._undo()
+	check(snd.played == ["pick", "cancel", "undo"], "pick, cancel, undo cues (played %s)" % [snd.played])
+	# one cue per kind on landing; a game-ending play gets its result
+	snd.played.clear()
+	var hit := _ce_entry("text", Vector2i(0, 0))
+	hit.text = "−2"
+	var hit2 := hit.duplicate()
+	hit2.hex = Vector2i(1, 0)
+	main._land([], [], [hit, hit2, {"kind": "result", "result": GameState.Result.WIN}], {})
+	check(snd.played == ["thud", "win"], "landing: one thud for two hits, then win (played %s)" % [snd.played])
+	# two cues at once use two voices
+	for c in snd.get_children():
+		if c is AudioStreamPlayer and c.bus == &"Sfx":
+			c.stop()
+	snd.cue("chime")
+	snd.cue("thud")
+	var busy: int = snd.get_children().filter(func(c): return c is AudioStreamPlayer and c.bus == &"Sfx" and c.playing).size()
+	check(busy == 2, "two cues play on two voices (%d busy)" % busy)
+	# a level set while tense keeps the dip; level 0 never makes the bus NaN
+	var mi := AudioServer.get_bus_index("Music")
+	snd.set_tense(true)
+	snd.set_levels(0.0, 1.0, false)
+	for tw in get_processed_tweens():
+		tw.custom_step(0.5)
+	check(not is_nan(AudioServer.get_bus_volume_db(mi)), "Music at 0 mid-ramp: bus volume is a number (%s)" % AudioServer.get_bus_volume_db(mi))
+	snd.set_levels(0.5, 1.0, false)
+	for tw in get_processed_tweens():
+		tw.custom_step(5.0)
+	await process_frame
+	check(_snd_near(AudioServer.get_bus_volume_db(mi), linear_to_db(0.5) - 6.0, 0.01), "a level set mid-ramp is kept, 6 dB under while tense (%s)" % AudioServer.get_bus_volume_db(mi))
+	snd.set_tense(false)
+	for tw in get_processed_tweens():
+		tw.custom_step(5.0)
+	await process_frame
+	check(_snd_near(AudioServer.get_bus_volume_db(mi), linear_to_db(0.5), 0.01), "relaxed: back at the level (%s)" % AudioServer.get_bus_volume_db(mi))
