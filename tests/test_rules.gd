@@ -548,6 +548,7 @@ func _init() -> void:
 	_test_card_effects()
 	_test_card_effects_review()
 	_test_playtest()
+	_test_save()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -3330,3 +3331,212 @@ func _test_playtest() -> void:
 	back.call("start_playtest", 3)
 	back.start(3)
 	check(back.get("playtest") == false, "start after start_playtest clears playtest")
+
+
+# --- Save: Game.past, to_save / from_save, encode / decode ---
+
+const GAME_PATH := "res://scripts/game.gd"
+const SV_SEED := 15
+
+
+## The Game script, for its static functions (reached by name so this file compiles without them).
+func _sv_script() -> Script:
+	return load(GAME_PATH)
+
+
+func _sv_has(name: String) -> bool:
+	return _sv_script().get_script_method_list().any(func(m): return m.name == name)
+
+
+## Plays the first accepted power on a target (each owned power, each target); false if none plays.
+func _sv_power(g: Game) -> bool:
+	for id in g.state.powers:
+		for c in Rules.targets(g.state, {"type": "power", "id": id}):
+			if g.act(_pw(id, c)):
+				return true
+	return false
+
+
+## End turn played step by step, as main does.
+func _sv_end_steps(g: Game) -> bool:
+	if not g.begin_end_turn():
+		return false
+	for i in 50:
+		if not g.resolving:
+			break
+		g.next_step()
+	return not g.resolving
+
+
+func _sv_load(d: Variant) -> Variant:
+	return _sv_script().call("from_save", d)
+
+
+## A game on SV_SEED, 5 turns played with every kind of move; returns [game, net plays kept].
+## (Powers have no target on turn 1: the roots start inland and towns land on the coast.)
+func _sv_played() -> Array:
+	var g := Game.new()
+	g.start(SV_SEED)
+	var kept := 0
+	# turn 1: Awaken; plain End turn
+	check(g.act(_awaken()), "save fixture: Awaken plays on turn 1 (%s)" % g.refusal)
+	kept += 1
+	check(g.end_turn(), "save fixture: End turn 1")
+	# turn 2: Awaken, a power, undo it, a power again; End turn step by step
+	check(g.act(_awaken()), "save fixture: Awaken plays on turn 2 (%s)" % g.refusal)
+	check(_sv_power(g), "save fixture: a power plays on turn 2")
+	check(g.undo(), "save fixture: undo takes it back")
+	check(g.log.size() == 1, "save fixture: undo left the Awaken")
+	check(_sv_power(g), "save fixture: a power plays again after undo")
+	kept += 2
+	check(_sv_end_steps(g), "save fixture: step-by-step End turn 2 finishes")
+	# turn 3: Spread on a target, a power; plain End turn
+	var sp := Rules.targets(g.state, {"type": "growth", "option": "spread"})
+	check(not sp.is_empty() and g.act(_spread(sp[0] if not sp.is_empty() else Vector2i.ZERO)), "save fixture: Spread plays on turn 3 (%s)" % g.refusal)
+	if g.state.phase == GameState.Phase.GROWTH:
+		g.act(_gather())
+	kept += 1
+	if _sv_power(g):
+		kept += 1
+	check(g.end_turn(), "save fixture: End turn 3")
+	# turn 4: Gather, two powers; step by step
+	check(g.act(_gather()), "save fixture: Gather plays on turn 4")
+	kept += 1
+	for i in 2:
+		if _sv_power(g):
+			kept += 1
+	check(_sv_end_steps(g), "save fixture: step-by-step End turn 4 finishes")
+	# turn 5: Gather, a power; plain End turn
+	check(g.act(_gather()), "save fixture: Gather plays on turn 5")
+	kept += 1
+	if _sv_power(g):
+		kept += 1
+	check(g.end_turn(), "save fixture: End turn 5")
+	check(g.state.phase == GameState.Phase.GROWTH and g.state.turn == 6, "save fixture: turn 6, GROWTH (turn %d, phase %d)" % [g.state.turn, g.state.phase])
+	return [g, kept]
+
+
+func _test_save() -> void:
+	var missing := false
+	for f in ["to_save", "from_save", "encode", "decode"]:
+		if not _sv_has(f):
+			check(false, "Game.%s exists" % f)
+			missing = true
+	var probe := Game.new()
+	probe.start(SV_SEED)
+	if not probe.get("past") is Array:
+		check(false, "Game.past is an Array")
+		missing = true
+	if missing:
+		return
+	var r := _sv_played()
+	var g: Game = r[0]
+	var kept: int = r[1]
+	_sv_past(g, kept)
+	_sv_round_trip(g)
+	_sv_mid_turn()
+	_sv_vector_targets(g)
+	_sv_rejects(g)
+
+
+# past: the finished turns' plays (the undone one gone), each turn followed by {"type": "end"}
+func _sv_past(g: Game, kept: int) -> void:
+	var past: Array = g.get("past")
+	var ends := past.filter(func(a): return a.get("type") == "end")
+	check(ends.size() == 5, "past: one end per finished turn (5, got %d)" % ends.size())
+	check(past.size() == kept + 5, "past: the kept plays plus the ends (%d, got %d)" % [kept + 5, past.size()])
+	check(not past.is_empty() and past.back().get("type") == "end", "past ends with an end")
+	check(not past.is_empty() and past[0] == _awaken(), "past starts with turn 1's Awaken (got %s)" % [past[0] if not past.is_empty() else null])
+	var d: Dictionary = g.call("to_save")
+	check(d.get("version") == 1, "to_save: version 1 (got %s)" % [d.get("version")])
+	check(d.get("seed") == SV_SEED, "to_save: seed (got %s)" % [d.get("seed")])
+	check(d.get("turn") == g.state.turn, "to_save: turn (got %s)" % [d.get("turn")])
+	check(d.get("digest") == g.state.digest(), "to_save: digest")
+	check(d.get("record") == past + g.log, "to_save: record is past + this turn's log")
+
+
+# a save survives encode / decode / from_save; both games then play on alike
+func _sv_round_trip(g: Game) -> void:
+	var S := _sv_script()
+	var text: Variant = S.call("encode", g.call("to_save"))
+	check(text is String and JSON.parse_string(text) is Dictionary, "encode gives JSON text of an object")
+	if not text is String:
+		return
+	var h: Variant = _sv_load(S.call("decode", text))
+	check(h != null, "from_save(decode(encode(to_save()))) is a game")
+	if h == null:
+		return
+	check(h.state.digest() == g.state.digest(), "loaded game: same digest")
+	check(h.state.turn == g.state.turn and h.state.phase == g.state.phase, "loaded game: same turn and phase (turn %d, phase %d)" % [h.state.turn, h.state.phase])
+	check(h.log.is_empty(), "loaded at turn start: empty log")
+	for x in [g, h]:
+		check(x.act(_gather()), "after load: Gather plays")
+		_sv_power(x)
+		check(x.end_turn(), "after load: End turn")
+	check(h.state.digest() == g.state.digest(), "after load: same moves and End turn, same digest")
+	check(h.call("to_save").get("record").size() == g.call("to_save").get("record").size(), "loaded game keeps its history: a new save has the whole record")
+
+
+# a save in the middle of a turn: the plays are in the loaded log, and undo works on them
+func _sv_mid_turn() -> void:
+	var g := Game.new()
+	g.start(SV_SEED)
+	g.act(_awaken())
+	g.end_turn()
+	check(g.act(_awaken()), "mid-turn fixture: Awaken plays")
+	check(_sv_power(g), "mid-turn fixture: a power plays")
+	var S := _sv_script()
+	var h: Variant = _sv_load(S.call("decode", S.call("encode", g.call("to_save"))))
+	check(h != null, "mid-turn save loads")
+	if h == null:
+		return
+	check(h.state.digest() == g.state.digest(), "mid-turn load: same digest")
+	check(h.state.phase == GameState.Phase.POWERS, "mid-turn load: POWERS phase")
+	check(h.log.size() == 2 and h.log[0] == _awaken() and h.log[1].get("type") == "power" and h.log[1] == g.log[1],
+		"mid-turn load: log has the Awaken and the power (got %s)" % [h.log])
+	check(h.undo(), "mid-turn load: undo works")
+	g.undo()
+	check(h.state.digest() == g.state.digest(), "mid-turn load: undo gives the same digest as on the original")
+
+
+# Vector2i targets come back as Vector2i
+func _sv_vector_targets(g: Game) -> void:
+	var S := _sv_script()
+	var d: Dictionary = g.call("to_save")
+	var back: Variant = S.call("decode", S.call("encode", d))
+	check(back is Dictionary and back.get("record") is Array and back.record.size() == d.record.size(), "decode: the record comes back whole")
+	if not (back is Dictionary and back.get("record") is Array and back.record.size() == d.record.size()):
+		return
+	var n := 0
+	for i in d.record.size():
+		if d.record[i].has("target"):
+			n += 1
+			var t: Variant = back.record[i].get("target")
+			check(t is Vector2i and t == d.record[i].target, "decode: target %s comes back as Vector2i (got %s, type %d)" % [d.record[i].target, t, typeof(t)])
+	check(n >= 3, "save fixture: the record has targeted plays (%d)" % n)
+
+
+# bad saves load as null, without crashing
+func _sv_rejects(g: Game) -> void:
+	var S := _sv_script()
+	var d: Dictionary = g.call("to_save")
+	check(_sv_load(d) != null, "the unchanged save loads (control for the rejections)")
+	var bad := d.duplicate(true)
+	bad.digest = d.digest + 1
+	check(_sv_load(bad) == null, "from_save: a changed digest -> null")
+	bad = d.duplicate(true)
+	bad.record.insert(0, _pw("tremor", g.state.roots.keys()[0]))
+	check(_sv_load(bad) == null, "from_save: a power before growth in the record -> null")
+	bad = d.duplicate(true)
+	bad.version = 2
+	check(_sv_load(bad) == null, "from_save: version 2 -> null")
+	bad = d.duplicate(true)
+	bad.erase("record")
+	check(_sv_load(bad) == null, "from_save: no record -> null")
+	bad = d.duplicate(true)
+	bad.record = "gather"
+	check(_sv_load(bad) == null, "from_save: a record that isn't an Array -> null")
+	check(_sv_load({}) == null, "from_save({}) -> null")
+	var junk: Variant = S.call("decode", "this is not { json")
+	check(junk is Dictionary and junk.is_empty(), "decode of junk text -> {} (got %s)" % [junk])
+	check(_sv_load(junk) == null, "from_save(decode(junk)) -> null")

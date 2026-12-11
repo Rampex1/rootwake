@@ -231,6 +231,8 @@ func _finish(board) -> void:
 	await _test_card_effects_review(board)
 	await _test_playtest_main()
 	await _test_sound()
+	await _test_menu()
+	await _test_menu_main()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1881,3 +1883,213 @@ func _snd_review(main, snd) -> void:
 		tw.custom_step(5.0)
 	await process_frame
 	check(_snd_near(AudioServer.get_bus_volume_db(mi), linear_to_db(0.5), 0.01), "relaxed: back at the level (%s)" % AudioServer.get_bus_volume_db(mi))
+
+
+# --- Menu: main and pause panels (menu.gd), the HUD's menu button; main's menus and autosave ---
+
+const MENU_PATH := "res://scripts/menu.gd"
+const MENU_SAVE := "user://test_save.json"  # main.save_path in these tests (never the user's real save)
+const MENU_BUTTONS := {"new_button": "new_game", "load_button": "load_game", "playtest_button": "playtest",
+	"quit_button": "quit", "resume_button": "resume", "menu_button": "to_menu", "quit_pause_button": "quit"}
+const MENU_SIGNALS := ["new_game", "load_game", "playtest", "quit", "resume", "to_menu"]
+
+
+func _test_menu() -> void:
+	await _menu_hud()
+	var M: Variant = load(MENU_PATH) if ResourceLoader.exists(MENU_PATH) else null
+	check(M != null, "scripts/menu.gd exists")
+	if M == null:
+		return
+	var menu: Variant = M.new()
+	check(menu is CanvasLayer, "Menu is a CanvasLayer")
+	if not menu is Node:
+		return
+	root.add_child(menu)
+	await process_frame
+	var ok := true
+	for f in ["show_main", "show_pause", "hide_all", "main_visible", "pause_visible"]:
+		if not menu.has_method(f):
+			check(false, "Menu.%s exists" % f)
+			ok = false
+	for s in MENU_SIGNALS:
+		if not menu.has_signal(s):
+			check(false, "Menu has signal %s" % s)
+			ok = false
+	for b in MENU_BUTTONS:
+		if not menu.get(b) is Button:
+			check(false, "Menu.%s is a Button" % b)
+			ok = false
+	if ok:
+		_menu_panels(menu)
+		_menu_signals(menu)
+	menu.queue_free()
+	await process_frame
+
+
+func _menu_panels(menu: Variant) -> void:
+	menu.show_main(true)
+	check(menu.main_visible(), "show_main(true): main panel visible")
+	check(not menu.load_button.disabled, "show_main(true): Load enabled")
+	menu.show_main(false)
+	check(menu.main_visible(), "show_main(false): main panel visible")
+	check(menu.load_button.disabled, "show_main(false): Load disabled (no save)")
+	menu.hide_all()
+	check(not menu.main_visible() and not menu.pause_visible(), "hide_all after show_main: nothing visible")
+	menu.show_pause()
+	check(menu.pause_visible(), "show_pause: pause panel visible")
+	menu.hide_all()
+	check(not menu.main_visible() and not menu.pause_visible(), "hide_all after show_pause: nothing visible")
+
+
+# each button emits its signal, once, and nothing else
+func _menu_signals(menu: Variant) -> void:
+	var got := []
+	for s in MENU_SIGNALS:
+		menu.connect(s, func(): got.append(s))
+	for b in MENU_BUTTONS:
+		got.clear()
+		menu.get(b).pressed.emit()
+		check(got == [MENU_BUTTONS[b]], "pressing %s emits %s (got %s)" % [b, MENU_BUTTONS[b], got])
+
+
+# the HUD's menu button emits menu
+func _menu_hud() -> void:
+	var hud: Variant = HudR.new()
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	root.add_child(hud)
+	await process_frame
+	var mb: Variant = hud.get("menu_button")
+	check(mb is Button, "Hud.menu_button is a Button")
+	check(hud.has_signal("menu"), "Hud has signal menu")
+	if mb is Button and hud.has_signal("menu"):
+		var n := [0]
+		hud.connect("menu", func(): n[0] += 1)
+		mb.pressed.emit()
+		check(n[0] == 1, "pressing Hud.menu_button emits menu once (got %d)" % n[0])
+	hud.queue_free()
+	await process_frame
+
+
+## Game.from_save(Game.decode(text)), or null when Game has no save functions yet.
+func _menu_load_text(text: String) -> Variant:
+	var S: Script = load("res://scripts/game.gd")
+	var names := S.get_script_method_list().map(func(m): return m.name)
+	if not "from_save" in names or not "decode" in names:
+		return null
+	return S.call("from_save", S.call("decode", text))
+
+
+func _menu_main_click(main) -> void:
+	main._hovered = Vector2i(0, 0)
+	main._selected = null
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.pressed = true
+	main._unhandled_input(ev)
+	check(main._selected == null, "a left click on the board while the main menu is open doesn't select (got %s)" % [main._selected])
+
+
+func _test_menu_main() -> void:
+	DirAccess.remove_absolute(MENU_SAVE)
+	var main = load("res://main.tscn").instantiate()
+	var has_path: bool = "save_path" in main
+	check(has_path and main.get("save_path") == "", "main.save_path is '' under --headless (autosave off; got %s)" % [main.get("save_path")])
+	main.set("save_path", MENU_SAVE)
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._speed = HudR.SPEEDS.size() - 1  # Instant: no cards in flight
+	var sd: int = main._seed
+	check(main.game == null, "launch: no game yet")
+	_menu_main_click(main)
+	var menu: Variant = main.get("menu")
+	check(menu is Node and menu.has_method("main_visible") and menu.has_method("pause_visible") and menu.has_signal("resume"),
+		"main.menu is the Menu node")
+	var ok: bool = has_path and menu is Node and menu.has_method("main_visible") and menu.has_method("pause_visible") and menu.has_signal("resume")
+	for f in ["_new_game", "_to_menu", "_load_game", "_playtest"]:
+		if not main.has_method(f):
+			check(false, "main.%s exists" % f)
+			ok = false
+	if ok:
+		await _menu_main_flow(main, menu, sd)
+	main.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(MENU_SAVE)
+
+
+func _menu_main_flow(main, menu: Variant, sd: int) -> void:
+	var gather := {"type": "growth", "option": "gather"}
+	check(menu.main_visible(), "launch: the main menu is shown")
+
+	# New game -> a game on the current seed; a play autosaves it
+	main._new_game()
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == false and main.game.state.seed == sd, "New game: a normal game on main._seed (%d)" % sd)
+	check(not menu.main_visible() and not menu.pause_visible(), "New game: the menu is hidden")
+	if main.game == null:
+		return
+	main._play(gather)
+	var digest: int = main.game.state.digest()
+	check(FileAccess.file_exists(MENU_SAVE), "a play autosaves to main.save_path")
+	var saved: Variant = _menu_load_text(FileAccess.get_file_as_string(MENU_SAVE))
+	check(saved != null and saved.state.digest() == digest, "the autosave loads as the game being played")
+
+	# Menu -> main menu, Load enabled; Load -> the saved game
+	main._to_menu()
+	await process_frame
+	check(menu.main_visible(), "to menu: the main menu is shown")
+	check(main.game == null, "to menu: no game")
+	check(menu.get("load_button") is Button and not menu.load_button.disabled, "to menu with a save: Load is enabled")
+	main._load_game()
+	await process_frame
+	check(main.game != null and main.game.state.digest() == digest, "Load: the saved game")
+	check(not menu.main_visible() and not menu.pause_visible(), "Load: the menu is hidden")
+	if main.game == null:
+		return
+
+	# Esc with nothing armed pauses; resume hides it; the HUD's menu button pauses too
+	check(main._armed == "" and not main.game.resolving, "pause fixture: nothing armed, not resolving")
+	main._key(KEY_ESCAPE)
+	check(menu.pause_visible(), "Esc in a game with nothing armed: the pause menu")
+	menu.resume.emit()
+	check(not menu.pause_visible(), "resume hides the pause menu")
+	var mb: Variant = main.hud.get("menu_button")
+	if mb is Button:
+		mb.pressed.emit()
+		check(menu.pause_visible(), "the HUD's menu button opens the pause menu")
+		menu.resume.emit()
+		check(not menu.pause_visible(), "resume again hides the pause menu")
+
+	# Playtest: never autosaved; Esc with a card armed cancels it and doesn't pause
+	var text := FileAccess.get_file_as_string(MENU_SAVE)
+	main._playtest()
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == true, "Playtest: a playtest")
+	check(not menu.main_visible() and not menu.pause_visible(), "Playtest: the menu is hidden")
+	if main.game == null:
+		return
+	main._play(gather)
+	main._card("tremor")
+	check(main._armed == "tremor", "armed fixture: Tremor armed after Gather in a playtest")
+	main._key(KEY_ESCAPE)
+	check(main._armed == "", "Esc with a card armed cancels it")
+	check(not menu.pause_visible(), "Esc with a card armed doesn't pause")
+	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "a playtest leaves the save unchanged")
+
+	# game over deletes the save
+	main._new_game()
+	await process_frame
+	main._play(gather)
+	check(FileAccess.file_exists(MENU_SAVE), "game-over fixture: a save exists")
+	for i in Rules.LAST_TURN + 2:
+		if main.game.state.phase == GameState.Phase.OVER:
+			break
+		main.game.act(gather)
+		main._end_turn_now()
+	check(main.game.state.phase == GameState.Phase.OVER, "game-over fixture: the game ended (turn %d)" % main.game.state.turn)
+	main._after()
+	check(not FileAccess.file_exists(MENU_SAVE), "game over deletes the save")
+	main._to_menu()
+	check(menu.get("load_button") is Button and menu.load_button.disabled, "to menu with no save: Load is disabled")
