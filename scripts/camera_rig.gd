@@ -59,6 +59,11 @@ func snap_zoom(z: float) -> void:
 	_apply()
 
 
+## Turns the view by `rad` (the menu's slow spin).
+func turn(rad: float) -> void:
+	_target_yaw += rad
+
+
 ## Glides to look at `p` (kept within bounds) from `zoom` away.
 func focus(p: Vector3, zoom: float) -> void:
 	_target_pos = Vector3(p.x, 0, p.z).limit_length(bounds)

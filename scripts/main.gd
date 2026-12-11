@@ -21,6 +21,7 @@ const MarkerView = preload("res://scripts/marker_view.gd")
 const Hud = preload("res://scripts/hud.gd")
 const EffectsView = preload("res://scripts/effects_view.gd")
 const Sound = preload("res://scripts/sound.gd")
+const Menu = preload("res://scripts/menu.gd")
 const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game    P: playtest    M: mute"
 
 const RADIUS := 9
@@ -40,6 +41,13 @@ var markers := MarkerView.new()
 var hud := Hud.new()
 var effects := EffectsView.new()
 var sound := Sound.new()
+var menu := Menu.new()
+## The autosave file; off ("") in headless runs, so tests never touch a real save (they set it).
+var save_path := "" if DisplayServer.get_name() == "headless" else "user://save.json"
+var _cheated := false  # F9 was used in this game: it no longer autosaves
+var _saved := ""  # the save text last written, so unchanged states aren't rewritten
+const MENU_SPIN := 0.05  # rad/s, the island turning behind the main menu
+const DEBUG_FLAGS := ["--game=", "--shot=", "--perf="]  # these skip the menu
 var _music := 0.6  # volume levels, linear 0..1
 var _sfx := 0.8
 var _muted := false
@@ -69,6 +77,20 @@ func _ready() -> void:
 	hud.settings_changed.connect(_settings)
 	add_child(sound)
 	hud.cue.connect(sound.cue)
+	add_child(menu)
+	menu.cue.connect(sound.cue)
+	menu.new_game.connect(_new_game)
+	menu.load_game.connect(_load_game)
+	menu.playtest.connect(_playtest)
+	menu.quit.connect(func(): get_tree().quit())
+	menu.resume.connect(_resume)
+	menu.to_menu.connect(_to_menu)
+	hud.menu.connect(func(): if game != null and not game.resolving: menu.show_pause(_saving()))
+	var debug := Array(OS.get_cmdline_user_args()).any(func(a): return DEBUG_FLAGS.any(func(f): return a.begins_with(f)))
+	if debug:
+		save_path = ""  # screenshot and perf runs must never touch the real save
+	elif DisplayServer.get_name() != "headless":
+		_seed = randi_range(1, 99999)  # a new island behind the menu at each launch
 	hud.levels_changed.connect(_levels)
 	var cf := ConfigFile.new()
 	if cf.load(SETTINGS) == OK:
@@ -84,6 +106,8 @@ func _ready() -> void:
 		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
 		l.add_theme_constant_override("outline_size", 6)
 	_generate(_seed)
+	if not debug:
+		_show_menu()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--game="):
 			_start_game(a.trim_prefix("--game=").to_int())
@@ -147,17 +171,25 @@ func _generate(seed: int) -> void:
 ## Game mode: a new game on `seed`; the board shows its map (one full build). `playtest`: a
 ## prepared mid-game position where every card can be tried (Game.start_playtest).
 func _start_game(seed: int, playtest := false) -> void:
+	var g := Game.new()
+	if playtest:
+		g.start_playtest(seed)
+	else:
+		g.start(seed)
+	_begin(g)
+	if playtest:
+		rig.focus(Hex.to_world(game.playtest_focus), PLAYTEST_ZOOM)  # the town every power can reach
+
+
+## Shows game `g` (new or loaded): builds its board and the HUD.
+func _begin(g: Game) -> void:
 	_flush_landings()
 	effects.clear()
+	menu.hide_all()
 	var t0 := Time.get_ticks_usec()
-	_seed = seed
-	game = Game.new()
-	if playtest:
-		game.start_playtest(seed)
-		_seed = game.state.seed  # the seed it settled on (often the next one that works), so N stays on this island
-		rig.focus(Hex.to_world(game.playtest_focus), PLAYTEST_ZOOM)  # the town every power can reach
-	else:
-		game.start(seed)
+	game = g
+	_cheated = false
+	_seed = g.state.seed  # a playtest may settle on a later seed: N then stays on this island
 	map = game.state.map
 	board.build(map)
 	_build_ms = (Time.get_ticks_usec() - t0) / 1000.0
@@ -349,6 +381,91 @@ func _undo() -> void:
 	_after()
 
 
+func _new_game() -> void:
+	_start_game(_seed)
+
+
+func _playtest() -> void:
+	_start_game(_seed, true)
+
+
+func _has_save() -> bool:
+	return save_path != "" and FileAccess.file_exists(save_path)
+
+
+func _load_game() -> void:
+	if not _has_save():
+		_show_menu()
+		return
+	var g: Game = Game.from_save(Game.decode(FileAccess.get_file_as_string(save_path)))
+	if g == null:  # damaged, or from an older version of the rules: kept aside, not deleted
+		var p := ProjectSettings.globalize_path(save_path)
+		DirAccess.rename_absolute(p, p.get_basename() + ".bad.json")
+		push_warning("the saved game can't be loaded; moved to %s" % (p.get_basename() + ".bad.json"))
+		_show_menu("The saved game couldn't be loaded (it was set aside).")
+		return
+	_saved = Game.encode(g.to_save())
+	_begin(g)
+
+
+## The main menu over the island; the island screen's own labels hide under it.
+func _show_menu(note := "") -> void:
+	menu.show_main(_has_save(), note)
+	info.visible = false
+	help.visible = false
+
+
+func _resume() -> void:
+	menu.hide_all()
+
+
+## Back to the island behind the main menu (the game is already saved).
+func _to_menu() -> void:
+	if game != null and game.resolving:
+		_abandon = true
+		_skip_playback()
+	_flush_landings()
+	_generate(_seed)
+	_show_menu()
+
+
+## Writes the game to save_path when it changed; a finished game's save is removed. Playtests never save.
+func _autosave() -> void:
+	if not _saving() or game.resolving:
+		return
+	if game.state.phase == GameState.Phase.OVER:
+		_saved = ""
+		if FileAccess.file_exists(save_path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
+		return
+	if game.past.is_empty() and game.log.is_empty():
+		return  # nothing played yet: an existing save stays until the first move
+	var text := Game.encode(game.to_save())
+	if text == _saved:
+		return
+	var tmp := save_path + ".tmp"  # written whole, then swapped in: a crash mid-write can't damage the save
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null or not f.store_string(text):
+		push_warning("couldn't write the save: %s" % error_string(FileAccess.get_open_error() if f == null else f.get_error()))
+		return
+	f.close()
+	if DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(save_path)) != OK:
+		push_warning("couldn't replace the save")
+		return
+	_saved = text
+
+
+## Whether this game autosaves: not a playtest, not after the F9 cheat (its energy isn't in the
+## record, so the save wouldn't replay), and not with saving off (headless, debug flags).
+func _saving() -> bool:
+	return save_path != "" and game != null and not game.playtest and not _cheated
+
+
+func _process(dt: float) -> void:
+	if menu.main_visible():
+		rig.turn(MENU_SPIN * dt)
+
+
 ## Refreshes the hexes the last call changed, the markers and the label.
 func _after() -> void:
 	for c in game.changed:
@@ -365,6 +482,7 @@ func _after() -> void:
 	hud.set_armed(_armed)
 	hud.show_game(game)
 	_update_info()
+	_autosave()
 
 
 func _perf(budget_ms: float) -> void:
@@ -418,6 +536,16 @@ func _perf(budget_ms: float) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	if menu.main_visible() or menu.pause_visible():  # the board takes no clicks under a menu
+		if e is InputEventKey and e.pressed and not e.echo:
+			if menu.pause_visible():
+				if e.keycode == KEY_ESCAPE:
+					_resume()
+			else:
+				_key(e.keycode)
+				if menu.main_visible():
+					_show_menu()  # R makes a new island: its labels stay hidden under the menu
+		return
 	if e is InputEventMouseMotion:
 		var c: Variant = board.pick(cam.project_ray_origin(e.position), cam.project_ray_normal(e.position))
 		if c != _hovered:
@@ -473,12 +601,16 @@ func _key(k: Key) -> void:
 		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7:
 			_card(Hud.for_key(k))
 		KEY_ESCAPE:
-			_disarm()
+			if _armed != "":
+				_disarm()
+			else:
+				menu.show_pause(_saving())
 		KEY_BACKSPACE:
 			_undo()
 		KEY_ENTER, KEY_KP_ENTER:
 			_end_turn()
 		KEY_F9:
+			_cheated = true
 			game.add_energy(5)
 			_after()
 

@@ -233,6 +233,7 @@ func _finish(board) -> void:
 	await _test_sound()
 	await _test_menu()
 	await _test_menu_main()
+	await _test_menu_review()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2093,3 +2094,69 @@ func _menu_main_flow(main, menu: Variant, sd: int) -> void:
 	check(not FileAccess.file_exists(MENU_SAVE), "game over deletes the save")
 	main._to_menu()
 	check(menu.get("load_button") is Button and menu.load_button.disabled, "to menu with no save: Load is disabled")
+
+
+## Review fixes: starting a game doesn't overwrite the save before a move; F9 stops autosave;
+## the Menu button is ignored while the settlers move; the pause menu blocks board clicks;
+## a save that won't load is set aside, not deleted.
+func _test_menu_review() -> void:
+	DirAccess.remove_absolute(MENU_SAVE)
+	var bad := MENU_SAVE.get_basename() + ".bad.json"
+	DirAccess.remove_absolute(bad)
+	var main = load("res://main.tscn").instantiate()
+	main.save_path = MENU_SAVE
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._speed = HudR.SPEEDS.size() - 1
+	var gather := {"type": "growth", "option": "gather"}
+	main._new_game()
+	main._play(gather)
+	var text := FileAccess.get_file_as_string(MENU_SAVE)
+	check(text != "", "review: a play saves")
+	main._to_menu()
+	main._new_game()
+	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "review: New game leaves the save alone until its first move")
+	main._key(KEY_R)  # a new game on a new island, still no move
+	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "review: R leaves the save alone until a move")
+	main._key(KEY_F9)
+	main._play(gather)
+	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "review: after F9 the game no longer autosaves")
+	main._new_game()
+	main._play(gather)
+	check(FileAccess.get_file_as_string(MENU_SAVE) != text, "review: a new game after F9 saves again")
+	# the Menu button during the settlers' turn
+	main._speed = 0
+	main._end_turn()
+	if main.game.resolving:
+		main.hud.menu_button.pressed.emit()
+		check(not main.menu.pause_visible(), "review: the Menu button is ignored while the settlers move")
+		main._skip_playback()
+	main._speed = HudR.SPEEDS.size() - 1
+	# the pause menu blocks board clicks
+	main.menu.show_pause()
+	main._selected = null
+	main._hovered = Vector2i(0, 0)
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.pressed = true
+	main._unhandled_input(ev)
+	check(main._selected == null, "review: a click under the pause menu doesn't select")
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	main._unhandled_input(esc)
+	check(not main.menu.pause_visible(), "review: Esc in the pause menu resumes")
+	# a damaged save is set aside and the menu says so
+	main._to_menu()
+	var f := FileAccess.open(MENU_SAVE, FileAccess.WRITE)
+	f.store_string("{not a save")
+	f.close()
+	main._load_game()
+	check(main.game == null and main.menu.main_visible(), "review: a damaged save doesn't load")
+	check(not FileAccess.file_exists(MENU_SAVE) and FileAccess.file_exists(bad), "review: a damaged save is set aside, not deleted")
+	check(main.menu._main_note.visible, "review: the menu says the save couldn't be loaded")
+	main.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(MENU_SAVE)
+	DirAccess.remove_absolute(bad)

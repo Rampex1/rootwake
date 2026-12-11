@@ -12,6 +12,7 @@ signal undo
 signal settings_changed(speed: int, reduced: bool)  # speed: index into SPEEDS
 signal cue(name: String)  # a sound for main to play (sound.gd)
 signal levels_changed(music: float, sfx: float)  # linear 0..1
+signal menu  # the Menu button: open the pause menu
 
 const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
 const GROWTH := ["gather", "awaken", "spread"]
@@ -42,6 +43,7 @@ var undo_button := Button.new()
 var speed_button := Button.new()
 var motion_check := CheckButton.new()
 var music_slider := HSlider.new()
+var menu_button := Button.new()
 var sound_slider := HSlider.new()
 var _speed := 0  # SPEEDS index
 
@@ -131,7 +133,29 @@ func _init() -> void:
 	events.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	events.offset_left = -312
 	events.offset_right = -12
-	events.offset_top = 12
+	events.offset_top = 60  # under the Menu button
+	menu_button.text = "☰  Menu"
+	menu_button.tooltip_text = "Pause: resume, main menu or quit (Esc)"
+	menu_button.focus_mode = Control.FOCUS_NONE
+	menu_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	menu_button.offset_left = -132
+	menu_button.offset_right = -12
+	menu_button.offset_top = 12
+	menu_button.offset_bottom = 50
+	menu_button.add_theme_font_size_override("font_size", 15)
+	var msb := StyleBoxFlat.new()
+	msb.bg_color = Color(0.086, 0.118, 0.102, 0.9)
+	msb.border_color = Color(1, 1, 1, 0.12)
+	msb.set_border_width_all(1)
+	msb.set_corner_radius_all(10)
+	for st in ["normal", "hover", "pressed"]:
+		var b := msb.duplicate() as StyleBoxFlat
+		if st == "hover":
+			b.bg_color = b.bg_color.lightened(0.12)
+		menu_button.add_theme_stylebox_override(st, b)
+	menu_button.add_theme_color_override("font_color", Color("f3efe2"))
+	menu_button.pressed.connect(func(): menu.emit())
+	root.add_child(menu_button)
 	_log.bbcode_enabled = true
 	_log.fit_content = true
 	_log.custom_minimum_size.x = 276

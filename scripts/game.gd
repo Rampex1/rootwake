@@ -6,10 +6,14 @@ const Rules = preload("res://scripts/rules.gd")
 const GameState = preload("res://scripts/game_state.gd")
 const Hex = preload("res://scripts/hex.gd")
 const MapData = preload("res://scripts/map_data.gd")
+const Game = preload("res://scripts/game.gd")  # self, for from_save
+
+const SAVE_VERSION := 1
 
 var state: GameState
 var snapshot: GameState  # the state at the start of this turn
 var log: Array[Dictionary] = []  # this turn's plays, in order
+var past: Array[Dictionary] = []  # every finished turn's plays, each turn closed by {"type": "end"} (for saves)
 var refusal := ""  # why the last refused act was refused
 var changed: Array[Vector2i] = []  # hexes the last call changed on the map, for the view to refresh
 var moved: Array[Vector2i] = []  # of those, the hexes whose surface or improvement really changed (to animate)
@@ -27,6 +31,7 @@ func start(seed: int) -> void:
 	resolving = false
 	step = 0
 	playtest = false
+	past = []
 	playtest_focus = Vector2i.ZERO
 	state = Rules.new_game(seed)
 	snapshot = state.clone()
@@ -66,6 +71,7 @@ func start_playtest(seed: int) -> void:
 		changed = []
 		moved = []
 		playtest = true
+		past = []  # the setup turns aren't moves of this game
 		if _playtest_ok():
 			return
 
@@ -191,6 +197,8 @@ func _may_end() -> bool:
 
 func _finish(before: Dictionary) -> void:
 	snapshot = state.clone()
+	past.append_array(log)
+	past.append({"type": "end"})
 	log.clear()
 	_preview = null
 	refusal = ""
@@ -264,3 +272,66 @@ func _refresh_set(moved: Array[Vector2i]) -> Array[Vector2i]:
 	r.assign(out.keys())
 	r.sort()
 	return r
+
+
+# --- Saves: the seed and every move; loading replays them (the rules are deterministic) ---
+
+func to_save() -> Dictionary:
+	var record: Array = (past + log).duplicate(true)
+	return {"version": SAVE_VERSION, "seed": state.seed, "record": record, "turn": state.turn, "digest": state.digest()}
+
+
+## The game a save describes, or null if it is malformed, has a refused move, or ends in a
+## different state (a save from an older version of the rules).
+static func from_save(d: Dictionary) -> Game:
+	if d.get("version") != SAVE_VERSION or not d.get("seed") is int or not d.get("record") is Array or not d.get("digest") is int:
+		return null
+	var g := Game.new()
+	g.start(d.seed)
+	for a in d.record:
+		if not a is Dictionary:
+			return null
+		if a.get("type") == "end":
+			if not g.end_turn():
+				return null
+		elif not g.act(a):
+			return null
+	if g.state.digest() != d.digest:
+		return null
+	return g
+
+
+## A save as JSON text (targets as [x, y], the digest as a string: JSON numbers are doubles).
+static func encode(d: Dictionary) -> String:
+	var out := d.duplicate(true)
+	out.digest = str(d.get("digest", 0))
+	var record := []
+	for a in d.get("record", []):
+		var e: Dictionary = a.duplicate()
+		if e.get("target") is Vector2i:
+			e.target = [e.target.x, e.target.y]
+		record.append(e)
+	out.record = record
+	return JSON.stringify(out)
+
+
+## The inverse of encode; {} for text that isn't a save.
+static func decode(text: String) -> Dictionary:
+	var j := JSON.new()
+	if j.parse(text) != OK or not j.data is Dictionary:
+		return {}
+	var d: Dictionary = j.data
+	if not d.get("record") is Array or not d.get("digest") is String:
+		return {}
+	for k in ["version", "seed", "turn"]:
+		if not (d.get(k) is float or d.get(k) is int):
+			return {}
+		d[k] = int(d[k])
+	d.digest = (d.digest as String).to_int()
+	for a in d.record:
+		if not a is Dictionary:
+			return {}
+		var t: Variant = a.get("target")
+		if t is Array and t.size() == 2 and (t[0] is float or t[0] is int) and (t[1] is float or t[1] is int):
+			a.target = Vector2i(int(t[0]), int(t[1]))
+	return d
