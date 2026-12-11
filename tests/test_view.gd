@@ -2408,6 +2408,22 @@ func _cast_main() -> void:
 			tw.custom_step(HudR.FLY_SECONDS / 2.0 + 0.01)
 		check(main._landings.is_empty(), "cast main 2×: the card has landed after FLY_SECONDS / 2 + 0.01")
 		check(main.effects.get_child_count() > 0, "cast main 2×: the effects play after FLY_SECONDS / 2 + 0.01")
+		# review: a flight cut short (undo, End turn, new game) frees the flying card, so no Impact follows
+		for tw in get_processed_tweens():
+			tw.custom_step(1.0)
+		await process_frame
+		var ms := Rules.targets(main.game.state, {"type": "power", "id": "mist"})
+		if not ms.is_empty():
+			main._play({"type": "power", "id": "mist", "target": ms[0]})
+			var card: Variant = main._landings[0].get("card") if not main._landings.is_empty() else null
+			check(card is Control, "cast flush: the landing keeps its flying card")
+			main._flush_landings()
+			await process_frame
+			check(not is_instance_valid(card), "cast flush: the flying card is freed")
+			for tw in get_processed_tweens():
+				tw.custom_step(1.0)
+			await process_frame
+			check(main.hud.get_node_or_null("Impact") == null, "cast flush: no Impact after a flight cut short")
 	main._speed = 0
 	main.queue_free()
 	await _ce_settle()

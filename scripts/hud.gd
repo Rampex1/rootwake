@@ -33,7 +33,11 @@ const ZOOM_LEFT := 324.0  # the enlarged card stays right of the status panel
 const STEP_TITLES := ["Towns act", "Fields wear out", "Scars spread", "Towns recover", "Ships land",
 	"The island decides", "New plans"]  # Rules.settle's steps, 1-based
 const SPEEDS := ["1×", "2×", "Instant"]
-const FLY_SECONDS := 0.3  # a played card's flight from the hand to its target
+const FLY_SECONDS := 0.55  # a played card's flight from the hand to its target: lift, then arc
+const FLY_LIFT := 0.27  # the share of the flight spent lifting
+## Each element's glow: the flying card's halo, trail and impact.
+const GLOW := {"growth": Color("ffd36a"), "stone": Color("ffb347"), "bloom": Color("f6a8c8"),
+	"mist": Color("d8dcff"), "water": Color("6fd0ff")}
 const FLY_END := 0.12  # the flying card's scale when it lands
 const FLAVOR := {
 	"gather": "“Every leaf remembers the light.”",
@@ -69,6 +73,8 @@ var _resolving := false  # the settlers' turn is playing back
 var _armed := ""
 var _hovered := ""
 var _holo := ShaderMaterial.new()  # the enlarged card's shine
+var _soft: GradientTexture2D  # a soft round glow (the flight's halo, trail and impact)
+var _ring: GradientTexture2D  # a thin bright ring (the impact)
 
 
 func _init() -> void:
@@ -352,23 +358,134 @@ func show_game(g) -> void:
 
 ## A copy of card id's face flies from its hand slot to `to` (screen), shrinking and fading, then
 ## frees itself. Never blocks input.
+## The cast: the card lifts and swells with its element's glow, arcs to `to` tilting into the turn
+## with a trail of sparks, and bursts into a flash there (Impact).
 func fly(id: String, to: Vector2, seconds := FLY_SECONDS) -> Control:
+	var col: Color = GLOW[ELEMENT[id]]
 	var c := Control.new()
 	c.size = FACE
+	c.pivot_offset = FACE / 2.0  # it turns and shrinks about its centre
 	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var glow := TextureRect.new()  # behind the face
+	glow.name = "Glow"
+	glow.texture = _soft_tex()
+	glow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	glow.stretch_mode = TextureRect.STRETCH_SCALE
+	glow.size = FACE * 1.7
+	glow.position = -FACE * 0.35
+	glow.modulate = Color(col, 0.0)
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.add_child(glow)
 	_build_face(c, id)
 	if _state != null:
 		_fill(c, card(_state, id))
+	var trail := CPUParticles2D.new()
+	trail.name = "Trail"
+	trail.local_coords = false  # the sparks stay where they were shed
+	trail.amount = 48
+	trail.lifetime = 0.4
+	trail.texture = _soft_tex()
+	trail.position = FACE / 2.0
+	trail.emission_shape = CPUParticles2D.EMISSION_SHAPE_SPHERE
+	trail.emission_sphere_radius = 90.0
+	trail.gravity = Vector2.ZERO
+	trail.initial_velocity_min = 10.0
+	trail.initial_velocity_max = 40.0
+	trail.scale_amount_min = 0.12
+	trail.scale_amount_max = 0.3
+	trail.color = col
+	var fade := Gradient.new()
+	fade.set_color(0, Color(1, 1, 1, 0.9))
+	fade.set_color(1, Color(1, 1, 1, 0.0))
+	trail.color_ramp = fade
+	trail.emitting = false  # it sheds sparks along the arc
+	c.add_child(trail)
 	var from: Button = cards[id]
-	c.position = from.global_position if from.is_inside_tree() else Vector2.ZERO
+	var start := (from.global_position if from.is_inside_tree() else Vector2.ZERO) + FACE * HAND_SCALE / 2.0
+	c.position = start - FACE / 2.0
 	c.scale = Vector2.ONE * HAND_SCALE
 	add_child(c)
+	var lift := seconds * FLY_LIFT
+	var arc := seconds - lift
+	var top := start + Vector2(0, -40)
+	var bend := (top + to) / 2.0 + Vector2(0, -maxf(80.0, top.distance_to(to) * 0.35))
 	var tw := c.create_tween().set_parallel()
-	tw.tween_property(c, "position", to - FACE * FLY_END / 2.0, seconds).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	tw.tween_property(c, "scale", Vector2.ONE * FLY_END, seconds).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	tw.tween_property(c, "modulate:a", 0.0, seconds * 0.4).set_delay(seconds * 0.6)
-	tw.chain().tween_callback(c.queue_free)
+	tw.tween_property(c, "position", top - FACE / 2.0, lift).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(c, "scale", Vector2.ONE * HAND_SCALE * 1.25, lift).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(glow, "modulate:a", 0.85, lift)
+	tw.chain().tween_callback(func(): trail.emitting = true)
+	tw.chain().tween_method(func(t: float): _arc(c, top, bend, to, t), 0.0, 1.0, arc).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	tw.tween_property(c, "scale", Vector2.ONE * FLY_END, arc).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(c, "modulate:a", 0.0, arc * 0.35).set_delay(arc * 0.65)
+	tw.chain().tween_callback(func():
+		_impact(to, col)
+		c.queue_free())
 	return c
+
+
+## The flying card at t (0..1) along the curve a -> d bending through b, tilted into the turn.
+func _arc(c: Control, a: Vector2, b: Vector2, d: Vector2, t: float) -> void:
+	var p := a.lerp(b, t).lerp(b.lerp(d, t), t)
+	c.position = p - FACE / 2.0
+	var dir := (b - a).lerp(d - b, t)
+	c.rotation = clampf(atan2(dir.x, -dir.y) * 0.3, -0.25, 0.25) * smoothstep(0.0, 0.25, t)  # eases into the tilt
+
+
+## A flash and a widening ring of the element's colour where a card lands; frees itself.
+func _impact(at: Vector2, col: Color) -> void:
+	var n := TextureRect.new()
+	n.name = "Impact"
+	n.texture = _soft_tex()
+	n.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	n.stretch_mode = TextureRect.STRETCH_SCALE
+	n.size = Vector2(160, 160)
+	n.pivot_offset = n.size / 2.0
+	n.position = at - n.size / 2.0
+	n.modulate = Color(col.lightened(0.3), 0.95)
+	n.scale = Vector2.ONE * 0.3
+	n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var ring := TextureRect.new()  # widens with the flash
+	ring.texture = _ring_tex()
+	ring.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ring.stretch_mode = TextureRect.STRETCH_SCALE
+	ring.size = n.size
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	n.add_child(ring)
+	var old := get_node_or_null("Impact")  # one at a time: a quick second play replaces it
+	if old != null:
+		old.name = "ImpactOld"
+	add_child(n)
+	n.name = "Impact"
+	var tw := n.create_tween().set_parallel()
+	tw.tween_property(n, "scale", Vector2.ONE * 1.4, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(n, "modulate:a", 0.0, 0.3).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.chain().tween_callback(n.queue_free)
+
+
+func _ring_tex() -> GradientTexture2D:
+	if _ring == null:
+		_ring = _soft_tex().duplicate()
+		var g := Gradient.new()
+		g.offsets = PackedFloat32Array([0.0, 0.72, 0.84, 0.96])
+		g.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0), Color(1, 1, 1, 1), Color(1, 1, 1, 0)])
+		_ring.gradient = g
+	return _ring
+
+
+func _soft_tex() -> GradientTexture2D:
+	if _soft == null:
+		_soft = GradientTexture2D.new()
+		_soft.width = 128
+		_soft.height = 128
+		_soft.fill = GradientTexture2D.FILL_RADIAL
+		_soft.fill_from = Vector2(0.5, 0.5)
+		_soft.fill_to = Vector2(1.0, 0.5)
+		var g := Gradient.new()
+		g.set_color(0, Color(1, 1, 1, 1))
+		g.add_point(0.35, Color(1, 1, 1, 0.55))
+		g.set_color(g.get_point_count() - 1, Color(1, 1, 1, 0))
+		_soft.gradient = g
+	return _soft
 
 
 ## Where Gather and Awaken fly to: the energy line of the status panel.

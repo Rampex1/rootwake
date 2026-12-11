@@ -222,10 +222,10 @@ func _play(action: Dictionary) -> void:
 	else:
 		var c: Variant = action.get("target")
 		var to := hud.energy_point() if c == null else cam.unproject_position(EffectsView.ground(board.terrain, c))
-		hud.fly(action.get("option", action.get("id", "")), to)
-		var l := {"changed": changed}
+		var secs := Hud.FLY_SECONDS / (2.0 if _speed == 1 else 1.0)  # 2x: a quicker cast
+		var l := {"changed": changed, "card": hud.fly(action.get("option", action.get("id", "")), to, secs)}
 		var tw := create_tween()
-		tw.tween_interval(Hud.FLY_SECONDS)
+		tw.tween_interval(secs)
 		tw.tween_callback(func():
 			_landings.erase(l)
 			_land(changed, moved, fx, action))
@@ -260,6 +260,8 @@ func _land(changed: Array, moved: Array, fx: Array, action: Dictionary) -> void:
 func _flush_landings() -> void:
 	for l in _landings:
 		l.tw.kill()
+		if is_instance_valid(l.card):  # its flight (and the flash it would end in) stops too
+			l.card.queue_free()
 		for c in l.changed:
 			board.refresh(c)
 	_landings.clear()
