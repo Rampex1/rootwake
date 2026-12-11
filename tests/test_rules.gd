@@ -548,6 +548,7 @@ func _init() -> void:
 	_test_card_effects()
 	_test_card_effects_review()
 	_test_cast_plan()
+	_test_linger()
 	_test_playtest()
 	_test_save()
 
@@ -3585,3 +3586,168 @@ func _test_cast_plan() -> void:
 			kinds[e.get("kind")] = true
 			check(not e.has("from"), "cast: a %s entry has no from (%s)" % [e.get("kind"), e])
 	check(kinds.size() == 6, "cast fixture: motes, text, tremor, sprout, mist and flood entries (got %s)" % [kinds.keys()])
+
+
+# --- Linger: what this turn's Mist and Flood leave on the island (EffectsView.linger, pure) ---
+
+func _test_linger() -> void:
+	var E: Variant = load(CE_PATH) if ResourceLoader.exists(CE_PATH) else null
+	if E == null:
+		return  # _test_card_effects already failed on it
+	var has: bool = (E as Script).get_script_method_list().any(func(m): return m.name == "linger")
+	check(has, "EffectsView.linger exists")
+	if not has:
+		return
+	_lg_mist(E)
+	_lg_resolving(E)
+	_lg_flood(E)
+	_lg_order(E)
+	_lg_others(E)
+	_lg_game(E)
+
+
+## linger(s, log, step, resolving); checks it leaves s and log alone and returns {mist: Array, flood: Array}
+## (if not, a shape whose "empty" and "equal" checks fail too).
+func _lg(E: Variant, s: GameState, log: Array, step: int, resolving: bool) -> Dictionary:
+	var d := s.digest()
+	var was := log.duplicate(true)
+	var got: Variant = E.call("linger", s, log, step, resolving)
+	check(s.digest() == d, "linger leaves the state unchanged (step %d, resolving %s)" % [step, resolving])
+	check(log == was, "linger leaves the log unchanged")
+	var ok: bool = got is Dictionary and got.get("mist") is Array and got.get("flood") is Array
+	check(ok, "linger returns {mist: Array, flood: Array} (got %s)" % [got])
+	return got if ok else {"mist": [G5_NONE], "flood": [{"hex": G5_NONE, "hexes": []}]}
+
+
+## The target and its neighbours that aren't ocean (or off the map), sorted.
+func _lg_land(s: GameState, c: Vector2i) -> Array:
+	var out: Array = ([c] + Hex.neighbors(c)).filter(func(h): return s.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
+	out.sort()
+	return out
+
+
+## A flood entry is {hex: c, hexes: want} (same hexes, same order).
+func _lg_entry(e: Variant, c: Vector2i, want: Array) -> bool:
+	return e is Dictionary and e.get("hex") == c and e.get("hexes") is Array and _g5_eq(e.hexes, want)
+
+
+func _lg_empty(got: Dictionary) -> bool:
+	return got.mist.is_empty() and got.flood.is_empty()
+
+
+# 1. mist: a play gives its town hex; nothing for an empty log; undo takes it away
+func _lg_mist(E: Variant) -> void:
+	var s := _g3_town_map()
+	check(_lg_empty(_lg(E, s, [], 0, false)), "linger: an empty log leaves nothing")
+	check(_lg_empty(_lg(E, s, [], 3, true)), "linger: an empty log leaves nothing while resolving")
+	var g := _g3_game(s)
+	check(g.act(_pw("mist", HOME)), "linger fixture: Mist on town 0 (%s)" % g.refusal)
+	var got := _lg(E, g.state, g.log, 0, false)
+	check(_g5_eq(got.mist, [HOME]), "linger: a Mist play gives its town hex %s (got %s)" % [HOME, got.mist])
+	check(got.flood.is_empty(), "linger: a Mist play floods nothing (got %s)" % [got.flood])
+	check(g.undo(), "linger fixture: undo the Mist")
+	got = _lg(E, g.state, g.log, 0, false)
+	check(g.log.is_empty() and got.mist.is_empty(), "linger: after undo the fog is gone (got %s)" % [got.mist])
+	# not resolving, a step left over from the last End turn (Game keeps it) doesn't lift the fog
+	check(g.act(_pw("mist", HOME)), "linger fixture: Mist again")
+	got = _lg(E, g.state, g.log, Rules.SETTLER_STEPS, false)
+	check(_g5_eq(got.mist, [HOME]), "linger: not resolving, a stale step %d keeps the fog (got %s)" % [Rules.SETTLER_STEPS, got.mist])
+
+
+# 2. mist while resolving: listed at step 0, lifted from step 1 (the towns have acted)
+func _lg_resolving(E: Variant) -> void:
+	var g := _g3_game(_g3_town_map())
+	check(g.act(_pw("mist", HOME)), "linger fixture: Mist on town 0")
+	var got := _lg(E, g.state, g.log, 0, true)
+	check(_g5_eq(got.mist, [HOME]), "linger: resolving at step 0, the fog is still there (got %s)" % [got.mist])
+	for st in range(1, Rules.SETTLER_STEPS + 1):
+		got = _lg(E, g.state, g.log, st, true)
+		check(got.mist.is_empty(), "linger: resolving at step %d, the fog has lifted (got %s)" % [st, got.mist])
+
+
+# 3. flood: the target and its land neighbours (no ocean), sorted, = plan()'s flood hexes minus ocean;
+#    listed at every step while resolving
+func _lg_flood(E: Variant) -> void:
+	var t := Vector2i(0, 0)
+	var g := _g3_game(_g3_flood_map(true))
+	var before := g.state.clone()
+	check(g.act(_pw("flood", t)), "linger fixture: Flood on (0, 0) (%s)" % g.refusal)
+	check(g.state.map.terrain.get(Vector2i(0, 1)) == Island.T.OCEAN, "linger fixture: (0, 1), next to the target, is ocean")
+	var want: Array = [Vector2i(-1, 0), Vector2i(-1, 1), Vector2i(0, -1), Vector2i(0, 0), Vector2i(1, -1), Vector2i(1, 0)]
+	var got := _lg(E, g.state, g.log, 0, false)
+	check(got.mist.is_empty(), "linger: a Flood play adds no fog (got %s)" % [got.mist])
+	check(got.flood.size() == 1 and _lg_entry(got.flood[0], t, want),
+		"linger: a Flood play gives {hex: (0, 0), hexes: %s} (got %s)" % [want, got.flood])
+	var pl: Variant = E.call("plan", before, g.state, _pw("flood", t))
+	var pe: Array = (pl as Array).filter(func(e): return e is Dictionary and e.get("kind") == "flood") if pl is Array else []
+	var from_plan: Array = pe[0].hexes.filter(func(h): return g.state.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN) if pe.size() == 1 else [G5_NONE]
+	check(got.flood.size() == 1 and _lg_entry(got.flood[0], t, from_plan),
+		"linger: the flood's hexes are plan()'s flood hexes without the ocean (%s, got %s)" % [from_plan, got.flood])
+	for st in range(0, Rules.SETTLER_STEPS + 1):
+		var r := _lg(E, g.state, g.log, st, true)
+		check(r.flood.size() == 1 and _lg_entry(r.flood[0], t, want), "linger: resolving at step %d, the water stays (got %s)" % [st, r.flood])
+
+
+# 4. order: entries sorted, whatever order the plays came in (a hand-made log: linger reads it as given)
+func _lg_order(E: Variant) -> void:
+	var s := _g3_flood_map(true)
+	var a := Vector2i(0, 0)
+	var b := Vector2i(-1, 0)
+	var log: Array = [_pw("mist", Vector2i(2, 0)), _pw("flood", a), _pw("mist", Vector2i(-2, 0)), _pw("flood", b)]
+	var got := _lg(E, s, log, 0, false)
+	check(_g5_eq(got.mist, [Vector2i(-2, 0), Vector2i(2, 0)]), "linger: two Mists give two town hexes, sorted (got %s)" % [got.mist])
+	check(got.flood.size() == 2 and _lg_entry(got.flood[0], b, _lg_land(s, b)) and _lg_entry(got.flood[1], a, _lg_land(s, a)),
+		"linger: two Floods give two entries sorted by hex, (-1, 0) then (0, 0) (got %s)" % [got.flood])
+
+
+# 5. every other play leaves nothing
+func _lg_others(E: Variant) -> void:
+	var s := _g3_town_map()
+	var log: Array = [_gather(), _awaken(), _spread(Vector2i(1, 0)), _pw("tremor", HOME), _pw("overgrow", Vector2i(0, 1))]
+	check(_lg_empty(_lg(E, s, log, 0, false)), "linger: Gather, Awaken, Spread, Tremor and Overgrow leave nothing")
+	check(_lg_empty(_lg(E, s, log, 0, true)), "linger: other plays leave nothing while resolving either")
+
+
+# 6. a real playtest through Game: Gather, Tremor, Mist, Flood; then End turn step by step
+func _lg_game(E: Variant) -> void:
+	var g := Game.new()
+	if not g.has_method("start_playtest"):
+		return  # _test_playtest already failed on it
+	g.call("start_playtest", 3)
+	check(g.act(_gather()), "linger fixture: Gather in a playtest")
+	var ts := Rules.targets(g.state, {"type": "power", "id": "tremor"})
+	if not ts.is_empty():
+		g.act(_pw("tremor", ts[0]))
+	check(_lg_empty(_lg(E, g.state, g.log, g.step, g.resolving)), "linger: a playtest's Gather and Tremor leave nothing")
+	var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
+	check(not ms.is_empty() and g.act(_pw("mist", ms[0] if not ms.is_empty() else HOME)), "linger fixture: Mist in a playtest")
+	var fs := Rules.targets(g.state, {"type": "power", "id": "flood"})
+	var before := g.state.clone()
+	check(not fs.is_empty() and g.act(_pw("flood", fs[0] if not fs.is_empty() else HOME)), "linger fixture: Flood in a playtest")
+	if ms.is_empty() or fs.is_empty():
+		return
+	var f: Vector2i = fs[0]
+	var pl: Variant = E.call("plan", before, g.state, _pw("flood", f))
+	var pe: Array = (pl as Array).filter(func(e): return e is Dictionary and e.get("kind") == "flood") if pl is Array else []
+	var want: Array = pe[0].hexes.filter(func(h): return g.state.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN) if pe.size() == 1 else [G5_NONE]
+	check(_g5_eq(want, _lg_land(g.state, f)), "linger fixture: plan()'s flood hexes minus ocean are the land around %s" % f)
+	var got := _lg(E, g.state, g.log, g.step, g.resolving)
+	check(_g5_eq(got.mist, [ms[0]]), "linger playtest: the Mist's town %s (got %s)" % [ms[0], got.mist])
+	check(got.flood.size() == 1 and _lg_entry(got.flood[0], f, want), "linger playtest: the Flood at %s over %s (got %s)" % [f, want, got.flood])
+	check(got.flood.size() == 1 and got.flood[0] is Dictionary and got.flood[0].get("hexes") is Array and _g5_sorted(got.flood[0].hexes)
+		and got.flood[0].hexes.all(func(h): return g.state.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN),
+		"linger playtest: the flood's hexes are sorted and none is ocean")
+
+	check(g.begin_end_turn(), "linger fixture: begin End turn")
+	got = _lg(E, g.state, g.log, g.step, g.resolving)
+	check(_g5_eq(got.mist, [ms[0]]) and got.flood.size() == 1, "linger playtest: End turn begun (step 0): fog and water stay (got %s)" % [got])
+	for i in 50:
+		if not g.resolving:
+			break
+		g.next_step()
+		got = _lg(E, g.state, g.log, g.step, g.resolving)
+		if g.resolving:
+			check(got.mist.is_empty(), "linger playtest: after step %d the fog has lifted (got %s)" % [g.step, got.mist])
+			check(got.flood.size() == 1 and _lg_entry(got.flood[0], f, want), "linger playtest: after step %d the water stays (got %s)" % [g.step, got.flood])
+	check(not g.resolving, "linger fixture: End turn finished")
+	check(_lg_empty(_lg(E, g.state, g.log, g.step, g.resolving)), "linger playtest: once the turn finishes, nothing lingers")

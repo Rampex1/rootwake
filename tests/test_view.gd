@@ -237,6 +237,8 @@ func _finish(board) -> void:
 	await _test_card_art()
 	await _test_card_art_review()
 	await _test_cast(board)
+	await _test_realfx(board)
+	await _test_linger_view(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2559,3 +2561,383 @@ func _cast_water(fx: Node, c: Vector2i) -> void:
 		return
 	var first: float = mid[0].get_meta("delay")
 	check(water.all(func(w): return w == mid[0] or w.get_meta("delay") > first), "cast flood: the target's water starts before every neighbour's")
+
+
+# --- Realistic effects: shaped particles (fx_shape), Tremor's fog-shader dust and debris, Spread's growing root, Overgrow's leaves ---
+
+const RF_SHAPE := "res://shaders/fx_shape.gdshader"
+const RF_FOG := "res://shaders/fog.gdshader"
+
+
+func _test_realfx(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		await _rf_effects(board, fx, m)
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+## n and every node under it.
+func _rf_tree(n: Node) -> Array:
+	var out: Array = [n]
+	for k in n.get_children():
+		out.append_array(_rf_tree(k))
+	return out
+
+
+## The materials on n itself: its overrides and its mesh's (MeshInstance3D, CPUParticles3D, MultiMeshInstance3D).
+func _rf_mats(n: Node) -> Array:
+	var out: Array = []
+	if n is GeometryInstance3D:
+		out.append(n.material_override)
+		out.append(n.material_overlay)
+	var mesh: Mesh = null
+	if n is MeshInstance3D or n is CPUParticles3D:
+		mesh = n.mesh
+	elif n is MultiMeshInstance3D and n.multimesh != null:
+		mesh = n.multimesh.mesh
+	if mesh != null:
+		for i in mesh.get_surface_count():
+			if n is MeshInstance3D:
+				out.append(n.get_surface_override_material(i))
+			out.append(mesh.surface_get_material(i))
+		if mesh is PrimitiveMesh:
+			out.append(mesh.material)
+	return out.filter(func(x): return x != null)
+
+
+## The ShaderMaterial's shader file ("" for anything else).
+func _rf_shader(mat: Variant) -> String:
+	return mat.shader.resource_path if mat is ShaderMaterial and mat.shader != null else ""
+
+
+## A shader parameter: the value set on the material, else the uniform's default in the shader code; null if neither.
+func _rf_param(mat: ShaderMaterial, p: String) -> Variant:
+	var v: Variant = mat.get_shader_parameter(p)
+	if v != null or mat.shader == null:
+		return v
+	var hit := RegEx.create_from_string("uniform\\s+\\w+\\s+" + p + "\\b[^=;]*=\\s*([-0-9.]+)").search(mat.shader.code)
+	return hit.get_string(1).to_float() if hit != null else null
+
+
+## The shader has a uniform p (set on the material or declared in its code).
+func _rf_declares(mat: ShaderMaterial, p: String) -> bool:
+	return mat.get_shader_parameter(p) != null or (mat.shader != null
+		and RegEx.create_from_string("uniform\\s+\\w+\\s+" + p + "\\b").search(mat.shader.code) != null)
+
+
+## A number, or -1.0 for anything else (a missing parameter).
+func _rf_num(v: Variant) -> float:
+	return float(v) if v is float or v is int else -1.0
+
+
+# 1. every kind: no sphere particles, every particle a QuadMesh with fx_shape; Tremor's dust (fog shader) and debris;
+#    Spread's one growing root; Overgrow's leaves
+func _rf_effects(board, fx: Variant, m: MapData) -> void:
+	var tm = board.terrain
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var flat := keys.filter(func(h): return _cast_flat(tm, h) and Hex.neighbors(h).all(func(n): return _cast_flat(tm, n)))
+	check(not flat.is_empty(), "realfx fixture: a level land hex with level land all round")
+	if flat.is_empty():
+		return
+	var c: Vector2i = flat[0]
+	for kind in CE_KINDS:
+		await _ce_settle()
+		var e := _ce_entry(kind, c)
+		if kind == "ring":
+			e["from"] = c + Vector2i(-2, 0)  # 2 hexes away: a root to grow
+		fx.play(e, tm, false)
+		var parts := _rf_tree(fx).filter(func(n): return n is CPUParticles3D)
+		var balls := parts.filter(func(p): return p.mesh is SphereMesh)
+		check(balls.is_empty(), "realfx %s: no particles are SphereMesh balls (%d of %d)" % [kind, balls.size(), parts.size()])
+		var unshaped := parts.filter(func(p): return not (p.mesh is QuadMesh and _rf_mats(p).any(func(x): return _rf_shader(x) == RF_SHAPE)))
+		check(unshaped.is_empty(), "realfx %s: every particle is a QuadMesh with a ShaderMaterial of %s (%d of %d aren't: %s)" % [kind, RF_SHAPE,
+			unshaped.size(), parts.size(), unshaped.map(func(p): return [p.get_meta("part", ""), p.mesh])])
+		match kind:
+			"tremor":
+				var dust := _cast_parts(fx, "dust")
+				check(dust.size() >= 1, "realfx tremor: at least one dust part (%d)" % dust.size())
+				var fog := dust.filter(func(d): return _rf_tree(d).any(func(n): return _rf_mats(n).any(func(x): return _rf_shader(x) == RF_FOG)))
+				check(not fog.is_empty(), "realfx tremor: the dust uses a ShaderMaterial of %s" % RF_FOG)
+				var debris := _cast_parts(fx, "debris")
+				check(debris.size() >= 1 and debris.all(func(d): return d is MeshInstance3D or d is CPUParticles3D),
+					"realfx tremor: at least one debris part, each a MeshInstance3D or CPUParticles3D (%s)" % [debris])
+			"ring":
+				var roots := _cast_parts(fx, "root")
+				check(roots.size() == 1 and roots[0] is MeshInstance3D, "realfx ring: exactly one root, a MeshInstance3D (%s)" % [roots])
+				if roots.size() == 1:
+					check(_rf_mats(roots[0]).any(func(x): return x is ShaderMaterial and _rf_declares(x, "grow")),
+						"realfx ring: the root's material is a ShaderMaterial with a grow parameter")
+			"sprout":
+				check(_cast_parts(fx, "leaf").size() >= 1, "realfx sprout: at least one leaf part (%d)" % _cast_parts(fx, "leaf").size())
+
+
+# --- LingerView: fog on misted towns and water on flooded hexes, until the settlers act ---
+
+const LV_PATH := "res://scripts/linger_view.gd"
+const LV_SAVE := "user://test_linger_save.json"  # main.save_path in the load test (never the user's real save)
+
+
+func _test_linger_view(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	await _lv_view(board, m)
+	await _ce_settle()
+	root.remove_child(board)
+	await _lv_main()
+
+
+## A LingerView in the tree, or null (one FAIL per missing member).
+func _lv_new() -> Variant:
+	var L: Variant = load(LV_PATH) if ResourceLoader.exists(LV_PATH) else null
+	check(L != null, "scripts/linger_view.gd exists")
+	if L == null:
+		return null
+	var lv: Variant = L.new()
+	var ok: bool = lv is Node3D
+	check(ok, "LingerView is a Node3D")
+	for f in ["present", "clear"]:
+		check(lv.has_method(f), "LingerView.%s exists" % f)
+		ok = ok and lv.has_method(f)
+	if not ok:
+		if lv is Node:
+			lv.free()
+		return null
+	root.add_child(lv)
+	return lv
+
+
+## n has meta hex == c (a Vector2i).
+func _lv_at(n: Node, c: Vector2i) -> bool:
+	var h: Variant = n.get_meta("hex", null)
+	return h is Vector2i and h == c
+
+
+## Every ShaderMaterial under lv's fog and flood parts.
+func _lv_shader_mats(lv: Node) -> Array:
+	var out: Array = []
+	for p in lv.get_children().filter(func(n): return n.get_meta("part", "") in ["fog", "flood"]):
+		for n in _rf_tree(p):
+			for x in _rf_mats(n):
+				if x is ShaderMaterial and not x in out:
+					out.append(x)
+	return out
+
+
+# 1. present: one fog per misted town, one water sheet per flood; repeat changes nothing; removal lifts / drains;
+#    skipped tweens never free them; Reduced motion holds the shaders still; clear empties it
+func _lv_view(board, m: MapData) -> void:
+	var tm = board.terrain
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var flat := keys.filter(func(h): return _cast_flat(tm, h) and Hex.neighbors(h).all(func(n): return _cast_flat(tm, n)))
+	check(flat.size() >= 2, "linger view fixture: two level land hexes with level land all round")
+	if flat.size() < 2:
+		return
+	var c: Vector2i = flat[0]
+	var f: Vector2i = flat[flat.size() - 1]
+	var fh: Array = ([f] + Hex.neighbors(f)).filter(func(h): return m.terrain.get(h, T.OCEAN) != T.OCEAN)
+	fh.sort()
+	var d := {"mist": [c], "flood": [{"hex": f, "hexes": fh}]}
+	var lv: Variant = _lv_new()
+	if lv == null:
+		return
+
+	lv.present(d, tm, false)
+	var fog := _cast_parts(lv, "fog")
+	var water := _cast_parts(lv, "flood")
+	check(fog.size() == 1 and _lv_at(fog[0], c), "linger view: one fog, meta hex %s (%d fogs)" % [c, fog.size()])
+	check(water.size() == 1 and _lv_at(water[0], f), "linger view: one flood, meta hex %s (%d floods)" % [f, water.size()])
+	if fog.size() != 1 or water.size() != 1:
+		lv.queue_free()
+		return
+	var n: int = lv.get_child_count()
+	lv.present(d.duplicate(true), tm, false)
+	check(lv.get_child_count() == n, "linger view: present with the same d again adds nothing (%d -> %d)" % [n, lv.get_child_count()])
+	check(_cast_parts(lv, "fog") == fog and _cast_parts(lv, "flood") == water, "linger view: the same d keeps the same fog and water")
+
+	# skipping every tween (60 s) leaves them in place
+	await process_frame
+	for tw in get_processed_tweens():
+		tw.custom_step(60.0)
+	await process_frame
+	await process_frame
+	check(is_instance_valid(fog[0]) and fog[0].get_parent() == lv, "linger view: the fog survives tweens stepped 60 s")
+	check(is_instance_valid(water[0]) and water[0].get_parent() == lv, "linger view: the water survives tweens stepped 60 s")
+
+	# shaders drift unless Reduced motion
+	var moving: Array = _lv_shader_mats(lv).map(func(x): return _rf_num(_rf_param(x, "speed")))
+	check(moving.any(func(v): return v > 0.0), "linger view: without Reduced motion a ShaderMaterial has speed > 0 (speeds %s)" % [moving])
+
+	# the Mist taken away: its fog lifts, then is freed; the water stays
+	lv.present({"mist": [], "flood": d.flood.duplicate(true)}, tm, false)
+	check(is_instance_valid(fog[0]) and fog[0].get_parent() == lv, "linger view: a fog no longer in d lifts first (still there at once)")
+	await _ce_settle()
+	check(_cast_parts(lv, "fog").is_empty() and not is_instance_valid(fog[0]), "linger view: without the Mist, the fog is freed after its tweens")
+	check(_cast_parts(lv, "flood") == water, "linger view: without the Mist, the water stays")
+	lv.present(d, tm, false)
+	check(_cast_parts(lv, "fog").size() == 1, "linger view: the Mist back, its fog is back")
+
+	# the Flood taken away: the water drains, then is freed
+	lv.present({"mist": [c], "flood": []}, tm, false)
+	check(is_instance_valid(water[0]) and water[0].get_parent() == lv, "linger view: water no longer in d drains first (still there at once)")
+	await _ce_settle()
+	check(_cast_parts(lv, "flood").is_empty() and not is_instance_valid(water[0]), "linger view: without the Flood, the water is freed after its tweens")
+	check(_cast_parts(lv, "fog").size() == 1, "linger view: without the Flood, the fog stays")
+
+	# clear: nothing left
+	lv.present(d, tm, false)
+	lv.clear()
+	await process_frame
+	check(lv.get_child_count() == 0, "linger view: clear() leaves no children (%d)" % lv.get_child_count())
+	lv.queue_free()
+
+	# Reduced motion: every shader holds still
+	var lr: Variant = _lv_new()
+	if lr == null:
+		return
+	lr.present(d, tm, true)
+	var still: Array = _lv_shader_mats(lr).map(func(x): return _rf_num(_rf_param(x, "speed")))
+	check(not still.is_empty(), "linger view: the fog and water use ShaderMaterials")
+	check(still.all(func(v): return v == 0.0), "linger view: under Reduced motion every ShaderMaterial has speed 0 (speeds %s)" % [still])
+	lr.queue_free()
+	await process_frame
+
+
+# 2. main: the fog arrives with the card and leaves with undo; Instant; End turn lifts the fog at step 1 and drains
+#    the water when the turn ends; a new game clears it; a loaded game shows it
+func _lv_main() -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._reduced = false
+	main._speed = 0
+	var lv: Variant = main.get("linger")
+	var ok: bool = lv is Node3D and lv.has_method("present") and lv.has_method("clear")
+	check(ok, "main.linger is the LingerView (got %s)" % [lv])
+	if ok:
+		await _lv_main_flow(main, lv)
+		await _lv_main_load(main, lv)
+	main._speed = 0
+	main.save_path = ""
+	Engine.time_scale = 1.0
+	main.queue_free()
+	await _ce_settle()
+	for p in [LV_SAVE, LV_SAVE + ".tmp", LV_SAVE.get_basename() + ".bad.json"]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+
+
+func _lv_main_flow(main, lv: Variant) -> void:
+	var instant: int = HudR.SPEEDS.size() - 1
+	main._start_game(main._seed, true)
+	check(main.game.act({"type": "growth", "option": "gather"}), "linger main fixture: Gather in a playtest")
+	var ms := Rules.targets(main.game.state, {"type": "power", "id": "mist"})
+	check(not ms.is_empty(), "linger main fixture: a Mist target")
+	if ms.is_empty():
+		return
+	var mist := {"type": "power", "id": "mist", "target": ms[0]}
+
+	# in flight: no fog yet; landed: fog on its town; undo: gone
+	main._play(mist)
+	check(not main._landings.is_empty() and _cast_parts(lv, "fog").is_empty(), "linger main: while the Mist card flies, no fog yet")
+	for tw in get_processed_tweens():
+		tw.custom_step(HudR.FLY_SECONDS + 0.01)
+	var fog := _cast_parts(lv, "fog")
+	check(main._landings.is_empty() and fog.size() == 1 and _lv_at(fog[0], ms[0]),
+		"linger main: once the Mist lands, one fog on its town %s (%d fogs, %d in flight)" % [ms[0], fog.size(), main._landings.size()])
+	await _ce_settle()
+	check(_cast_parts(lv, "fog").size() == 1, "linger main: the fog stays after its tweens")
+	main._undo()
+	await _ce_settle()
+	check(_cast_parts(lv, "fog").is_empty(), "linger main: undo takes the fog away")
+
+	# Instant: the fog at once; then a Flood
+	main._speed = instant
+	main._play(mist)
+	fog = _cast_parts(lv, "fog")
+	check(main._landings.is_empty() and fog.size() == 1 and _lv_at(fog[0], ms[0]), "linger main Instant: the fog shows at once (%d fogs)" % fog.size())
+	var fs := Rules.targets(main.game.state, {"type": "power", "id": "flood"})
+	check(not fs.is_empty(), "linger main fixture: a Flood target")
+	if fs.is_empty():
+		return
+	main._play({"type": "power", "id": "flood", "target": fs[0]})
+	var water := _cast_parts(lv, "flood")
+	check(water.size() == 1 and _lv_at(water[0], fs[0]), "linger main: the Flood's water on %s (%d floods)" % [fs[0], water.size()])
+
+	# End turn, step by step as main plays it back (next_step, then _after)
+	main._speed = 0
+	check(main.game.begin_end_turn(), "linger main fixture: begin End turn")
+	main._after()
+	await _ce_settle()
+	check(_cast_parts(lv, "fog").size() == 1 and _cast_parts(lv, "flood").size() == 1, "linger main: End turn begun (step 0): fog and water stay")
+	for i in 50:
+		if not main.game.resolving:
+			break
+		main.game.next_step()
+		main._after()
+		await _ce_settle()
+		if main.game.resolving:
+			check(_cast_parts(lv, "fog").is_empty(), "linger main: after step %d the fog has lifted" % main.game.step)
+			check(_cast_parts(lv, "flood").size() == 1, "linger main: after step %d the water stays" % main.game.step)
+	check(not main.game.resolving, "linger main fixture: the settlers' turn finished")
+	check(lv.get_child_count() == 0, "linger main: the turn over, the water has drained and nothing is left (%d children)" % lv.get_child_count())
+
+	# a new game clears what lingers
+	main._speed = instant
+	main._start_game(main._seed, true)
+	main.game.act({"type": "growth", "option": "gather"})
+	ms = Rules.targets(main.game.state, {"type": "power", "id": "mist"})
+	if not ms.is_empty():
+		main._play({"type": "power", "id": "mist", "target": ms[0]})
+	check(_cast_parts(lv, "fog").size() == 1, "linger main fixture: fog before a new game")
+	main._start_game(main._seed)
+	await process_frame
+	check(lv.get_child_count() == 0, "linger main: a new game leaves nothing lingering (%d children)" % lv.get_child_count())
+	main._speed = 0
+
+
+## A normal game (it saves) with a Mist played this turn: [game, its town], or [].
+func _lv_mist_game() -> Array:
+	for sd in 40:
+		var g := Game.new()
+		g.start(sd)
+		for i in 4:
+			g.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			g.end_turn()
+		if g.state.phase == GameState.Phase.OVER or not g.act({"type": "growth", "option": "gather"}):
+			continue
+		var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
+		if not ms.is_empty() and g.act({"type": "power", "id": "mist", "target": ms[0]}):
+			return [g, ms[0]]
+	return []
+
+
+# 3. load: a saved game with a Mist play shows its fog
+func _lv_main_load(main, lv: Variant) -> void:
+	var found := _lv_mist_game()
+	check(not found.is_empty(), "linger load fixture: a game with a Mist played this turn")
+	if found.is_empty():
+		return
+	var g: Game = found[0]
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(LV_SAVE))
+	var fh := FileAccess.open(LV_SAVE, FileAccess.WRITE)
+	fh.store_string(Game.encode(g.to_save()))
+	fh.close()
+	main.save_path = LV_SAVE
+	check(lv.get_child_count() == 0, "linger load fixture: nothing lingers before the load")
+	main._load_game()
+	await process_frame
+	check(main.game != null and main.game.state.digest() == g.state.digest(), "linger load fixture: the saved game loads")
+	var fog := _cast_parts(lv, "fog")
+	check(fog.size() == 1 and _lv_at(fog[0], found[1]), "linger load: the loaded game shows the fog on %s (%d fogs)" % [found[1], fog.size()])
+	main.save_path = ""
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(LV_SAVE))
