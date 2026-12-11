@@ -230,6 +230,7 @@ func _finish(board) -> void:
 	await _test_card_effects(board)
 	await _test_card_effects_review(board)
 	await _test_playtest_main()
+	await _test_sound()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1496,5 +1497,291 @@ func _test_playtest_main() -> void:
 	main._key(KEY_P)
 	await process_frame
 	check(main.game != old and main.game.get("playtest") == true and not main.game.resolving, "P during the settlers' turn: finishes it, then a playtest")
+	main.queue_free()
+	await process_frame
+
+
+# --- Sound: cues for effects, settler steps and results; buses, tense music, levels; HUD and main ---
+
+const SND_PATH := "res://scripts/sound.gd"
+const SND_SETTINGS := "user://settings.cfg"  # main.SETTINGS
+const SND_EFFECT := {"motes": "chime", "ring": "root", "tremor": "rumble", "sprout": "leaves", "mist": "wind", "flood": "water"}
+
+
+func _test_sound() -> void:
+	await _snd_hud()
+	var S: Variant = load(SND_PATH) if ResourceLoader.exists(SND_PATH) else null
+	check(S != null, "scripts/sound.gd exists")
+	if S != null:
+		_snd_data(S)
+		_snd_for_effect(S)
+		_snd_for_step(S)
+		await _snd_node(S)
+	await _snd_main()
+
+
+func _snd_near(a: float, b: float, eps := 0.1) -> bool:
+	return absf(a - b) <= eps
+
+
+func _snd_cues(S: Variant) -> Dictionary:
+	var v: Variant = (S as Script).get_script_constant_map().get("CUES")
+	return v if v is Dictionary else {}
+
+
+# buses, CUES / MUSIC load as AudioStreams
+func _snd_data(S: Variant) -> void:
+	for b in ["Music", "Sfx"]:
+		check(AudioServer.get_bus_index(b) != -1, "audio bus %s exists (default_bus_layout.tres)" % b)
+	var consts: Dictionary = (S as Script).get_script_constant_map()
+	check(consts.get("CUES") is Dictionary and not consts.CUES.is_empty(), "Sound.CUES is a non-empty Dictionary")
+	var music: Variant = consts.get("MUSIC")
+	check(music is String and ResourceLoader.exists(music) and load(music) is AudioStream, "Sound.MUSIC loads as an AudioStream (%s)" % [music])
+	for k in _snd_cues(S):
+		var paths: Variant = _snd_cues(S)[k]
+		check(paths is Array and not paths.is_empty(), "Sound.CUES.%s is a non-empty Array" % k)
+		if paths is Array:
+			for p in paths:
+				check(p is String and p.begins_with("res://") and ResourceLoader.exists(p) and load(p) is AudioStream, "Sound.CUES.%s: %s loads as an AudioStream" % [k, p])
+
+
+func _snd_for_effect(S: Variant) -> void:
+	var cues := _snd_cues(S)
+	for kind in SND_EFFECT:
+		var got: String = S.for_effect(_ce_entry(kind, Vector2i(0, 0)))
+		check(got == SND_EFFECT[kind], "for_effect %s -> %s (got '%s')" % [kind, SND_EFFECT[kind], got])
+	var texts := {"−2": "thud", "−1": "thud", "Town 1 leaves!": "leave", "Town 0 leaves!": "leave", "Mist awakens": "awaken",
+			"Flood awakens": "awaken", "+3 energy": "", "loses its way": "", "": "", "2": "", "-2": ""}
+	for t in texts:
+		var e := _ce_entry("text", Vector2i(0, 0))
+		e.text = t
+		var got: String = S.for_effect(e)
+		check(got == texts[t], "for_effect text '%s' -> '%s' (got '%s')" % [t, texts[t], got])
+	# real entries: a Gather plan is motes + "+N energy"
+	var E: Variant = load(CE_PATH)
+	var g := Game.new()
+	g.start(7)
+	var before := g.state.clone()
+	var a := {"type": "growth", "option": "gather"}
+	g.act(a)
+	var got_plan: Array = []
+	for e in E.plan(before, g.state, a):
+		got_plan.append(S.for_effect(e))
+	check(got_plan == ["chime", ""], "for_effect over a Gather plan: ['chime', ''] (got %s)" % [got_plan])
+	for c in SND_EFFECT.values() + ["thud", "leave", "awaken", "win", "lose"]:
+		check(cues.has(c), "Sound.CUES has cue '%s'" % c)
+	check(S.for_result(GameState.Result.WIN) == "win", "for_result WIN -> win")
+	check(S.for_result(GameState.Result.LOSE) == "lose", "for_result LOSE -> lose")
+	check(S.for_result(GameState.Result.NONE) == "", "for_result NONE -> ''")
+
+
+func _snd_for_step(S: Variant) -> void:
+	var NONE := GameState.Result.NONE
+	var cases := [  # [step, events, result, want]
+		[1, [], NONE, []],
+		[1, ["town 1 farms (2, 3)"], NONE, ["chop"]],
+		[1, ["town 0 clears (4, -1)", "town 1 farms (2, 3)"], NONE, ["chop"]],
+		[1, ["root torn at (2, 3)"], NONE, []],
+		[2, ["overworked field scars at (1, 1)"], NONE, ["crack"]],
+		[2, [], NONE, []],
+		[3, ["scar spreads to (0, 2)"], NONE, ["crack"]],
+		[3, [], NONE, []],
+		[4, ["town 1 recovers: resolve 3"], NONE, []],
+		[5, ["town 2 lands at (5, 0)"], NONE, ["waves"]],
+		[5, ["landing at (5, 0) skipped: nowhere to land"], NONE, []],
+		[5, [], NONE, []],
+		[6, ["game over: the settlers give up"], GameState.Result.WIN, ["win"]],
+		[6, ["game over: the island is lost"], GameState.Result.LOSE, ["lose"]],
+		[6, ["town 0 leaves"], NONE, []],
+		[6, [], NONE, []],
+		[7, ["town 0 next: farm (1, 2)"], NONE, ["bell"]],
+		[7, ["settlers will land at (5, 0)"], NONE, ["bell"]],
+		[7, [], NONE, []],
+	]
+	var cues := _snd_cues(S)
+	for c in cases:
+		var got: Variant = S.for_step(c[0], c[1], c[2])
+		check(got is Array and got == c[3], "for_step(%d, %s, %d) -> %s (got %s)" % [c[0], c[1], c[2], c[3], got])
+		if got is Array:
+			for n in got:
+				check(cues.has(n), "for_step cue '%s' is in CUES" % n)
+
+
+func _snd_bus_db(b: String) -> float:
+	var i := AudioServer.get_bus_index(b)
+	return AudioServer.get_bus_volume_db(i) if i != -1 else INF
+
+
+func _snd_cutoff() -> float:
+	var i := AudioServer.get_bus_index("Music")
+	if i == -1 or AudioServer.get_bus_effect_count(i) == 0:
+		return -1.0
+	var f := AudioServer.get_bus_effect(i, 0) as AudioEffectLowPassFilter
+	return f.cutoff_hz if f != null else -1.0
+
+
+# a Sound node: cue, set_levels, set_tense
+func _snd_node(S: Variant) -> void:
+	var snd: Variant = S.new()
+	check(snd is Node, "Sound is a Node")
+	if not snd is Node:
+		return
+	var ok := true
+	for f in ["cue", "set_tense", "set_levels"]:
+		check(snd.has_method(f), "Sound.%s exists" % f)
+		ok = ok and snd.has_method(f)
+	check(snd.get("played") is Array, "Sound.played is an Array")
+	check(snd.get("tense") is bool, "Sound.tense is a bool")
+	if not ok or not snd.get("played") is Array:
+		snd.free()
+		return
+	root.add_child(snd)
+	await process_frame
+
+	snd.played.clear()
+	snd.cue("no_such_cue")
+	check(snd.played.is_empty(), "cue with an unknown name plays nothing (played %s)" % [snd.played])
+	snd.cue("chime")
+	check(snd.played == ["chime"], "cue('chime') is logged in played (got %s)" % [snd.played])
+	var players: Array = snd.find_children("*", "AudioStreamPlayer", true, false)
+	check(players.any(func(p): return p.bus == "Sfx" and p.stream != null), "cue('chime'): an AudioStreamPlayer on bus Sfx has a stream")
+	snd.cue("chime")
+	snd.cue("water")
+	check(snd.played == ["chime", "chime", "water"], "every played cue is logged (got %s)" % [snd.played])
+
+	# levels: linear 0..1 onto the Music / Sfx buses; muted mutes Master
+	snd.set_levels(0.5, 0.25, false)
+	check(_snd_near(_snd_bus_db("Music"), linear_to_db(0.5)), "set_levels: Music bus %.2f dB (got %.2f)" % [linear_to_db(0.5), _snd_bus_db("Music")])
+	check(_snd_near(_snd_bus_db("Sfx"), linear_to_db(0.25)), "set_levels: Sfx bus %.2f dB (got %.2f)" % [linear_to_db(0.25), _snd_bus_db("Sfx")])
+	check(not AudioServer.is_bus_mute(0), "set_levels(muted false): Master not muted")
+	snd.set_levels(0.5, 0.25, true)
+	check(AudioServer.is_bus_mute(0), "set_levels(muted true): Master muted")
+	snd.set_levels(0.5, 0.25, false)
+	check(not AudioServer.is_bus_mute(0), "set_levels(muted false) after muting: Master unmuted")
+
+	# tense: Music bus 6 dB down, low-pass 20000 -> 1200 Hz; and back
+	snd.set_levels(1.0, 1.0, false)
+	snd.set_tense(true)
+	check(snd.tense, "set_tense(true): tense is true")
+	for tw in get_processed_tweens():
+		tw.custom_step(5.0)
+	await process_frame
+	check(_snd_near(_snd_bus_db("Music"), -6.0), "tense: Music bus at -6 dB (got %.2f)" % _snd_bus_db("Music"))
+	check(_snd_near(_snd_cutoff(), 1200.0, 1.0), "tense: Music low-pass at 1200 Hz (got %.1f)" % _snd_cutoff())
+	snd.set_tense(false)
+	check(not snd.tense, "set_tense(false): tense is false")
+	for tw in get_processed_tweens():
+		tw.custom_step(5.0)
+	await process_frame
+	check(_snd_near(_snd_bus_db("Music"), 0.0), "not tense: Music bus back at 0 dB (got %.2f)" % _snd_bus_db("Music"))
+	check(_snd_near(_snd_cutoff(), 20000.0, 1.0), "not tense: Music low-pass back at 20000 Hz (got %.1f)" % _snd_cutoff())
+	snd.queue_free()
+	await process_frame
+
+
+# HUD: cue("hover") on a card hover; levels_changed from the sliders; show_levels sets them silently
+func _snd_hud() -> void:
+	var hud: Variant = HudR.new()
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	root.add_child(hud)
+	await process_frame
+	check(hud.has_signal("cue"), "Hud has signal cue")
+	if hud.has_signal("cue"):
+		var cues := []
+		hud.connect("cue", func(n): cues.append(n))
+		hud.hover("gather")
+		check(cues == ["hover"], "hover('gather') emits cue('hover') once (got %s)" % [cues])
+		cues.clear()
+		hud.hover("")
+		check(cues.is_empty(), "hover('') emits no cue (got %s)" % [cues])
+	var ms: Variant = hud.get("music_slider")
+	var ss: Variant = hud.get("sound_slider")
+	check(ms is HSlider and ss is HSlider, "Hud.music_slider and Hud.sound_slider are HSliders")
+	check(hud.has_signal("levels_changed"), "Hud has signal levels_changed")
+	check(hud.has_method("show_levels"), "Hud.show_levels exists")
+	if ms is HSlider and ss is HSlider and hud.has_signal("levels_changed") and hud.has_method("show_levels"):
+		var got := []
+		hud.connect("levels_changed", func(m, s): got.append([m, s]))
+		hud.show_levels(0.2, 0.7)
+		check(_snd_near(ms.value, 0.2, 0.011) and _snd_near(ss.value, 0.7, 0.011), "show_levels(0.2, 0.7) sets the sliders (got %s, %s)" % [ms.value, ss.value])
+		check(got.is_empty(), "show_levels doesn't emit levels_changed (got %s)" % [got])
+		ms.value = 0.4
+		check(got.size() == 1 and _snd_near(got[0][0], 0.4, 0.011) and _snd_near(got[0][1], 0.7, 0.011), "music slider to 0.4: levels_changed(0.4, 0.7) once (got %s)" % [got])
+		got.clear()
+		ss.value = 0.9
+		check(got.size() == 1 and _snd_near(got[0][0], 0.4, 0.011) and _snd_near(got[0][1], 0.9, 0.011), "sound slider to 0.9: levels_changed(0.4, 0.9) once (got %s)" % [got])
+	hud.queue_free()
+	await process_frame
+
+
+# main: a Sound node; Flood plays "water" once; tense during the settlers' turn; M mutes; levels persist
+func _snd_main() -> void:
+	var orig := ConfigFile.new()
+	var had_file := orig.load(SND_SETTINGS) == OK
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	var mi := AudioServer.get_bus_index("Music")
+	var si := AudioServer.get_bus_index("Sfx")
+	var music0: float = db_to_linear(AudioServer.get_bus_volume_db(mi)) if mi != -1 else 1.0
+	var sfx0: float = db_to_linear(AudioServer.get_bus_volume_db(si)) if si != -1 else 1.0
+	var snd: Variant = main.get("sound")
+	check(snd is Node and snd.is_inside_tree(), "main.sound is a node in the tree")
+	if not snd is Node or not snd.get("played") is Array:
+		snd = null
+
+	main._speed = HudR.SPEEDS.size() - 1  # Instant
+	main._key(KEY_P)
+	await process_frame
+	main._play({"type": "growth", "option": "gather"})
+	var ts := Rules.targets(main.game.state, {"type": "power", "id": "flood"})
+	check(not ts.is_empty(), "sound main fixture: Flood has a target in the playtest")
+	if snd != null and not ts.is_empty():
+		snd.played.clear()
+		main._play({"type": "power", "id": "flood", "target": ts[0]})
+		await process_frame
+		check(snd.played.count("water") == 1, "main: Flood plays 'water' once (played %s)" % [snd.played])
+
+	# tense while the settlers' turn plays, relaxed after
+	main._speed = 0
+	main._end_turn()
+	check(main.game.resolving, "sound main fixture: the settlers' turn is playing")
+	if snd != null:
+		check(snd.get("tense") == true, "main: music is tense during the settlers' turn")
+	main._skip_playback()
+	for i in 300:
+		if not main.game.resolving:
+			break
+		await process_frame
+	check(not main.game.resolving, "sound main fixture: the settlers' turn ends after a skip")
+	if snd != null:
+		check(snd.get("tense") == false, "main: music relaxes after the settlers' turn")
+
+	# M toggles mute (Master bus)
+	main._key(KEY_M)
+	check(main.get("_muted") == true and AudioServer.is_bus_mute(0), "M mutes (main._muted %s, Master mute %s)" % [main.get("_muted"), AudioServer.is_bus_mute(0)])
+	main._key(KEY_M)
+	check(main.get("_muted") == false and not AudioServer.is_bus_mute(0), "M again unmutes (main._muted %s, Master mute %s)" % [main.get("_muted"), AudioServer.is_bus_mute(0)])
+
+	# levels persist in the settings file
+	check(main.has_method("_levels"), "main._levels exists")
+	if main.has_method("_levels"):
+		main._levels(0.3, 0.6)
+		var cf := ConfigFile.new()
+		check(cf.load(main.SETTINGS) == OK, "main._levels saves %s" % SND_SETTINGS)
+		check(_snd_near(float(cf.get_value("audio", "music", -1.0)), 0.3, 0.001), "settings: audio/music 0.3 (got %s)" % [cf.get_value("audio", "music", null)])
+		check(_snd_near(float(cf.get_value("audio", "sfx", -1.0)), 0.6, 0.001), "settings: audio/sfx 0.6 (got %s)" % [cf.get_value("audio", "sfx", null)])
+		check(cf.has_section_key("audio", "muted"), "settings: audio/muted is saved")
+		main._levels(music0, sfx0)
+
+	# restore: mute off, the settings file as it was
+	AudioServer.set_bus_mute(0, false)
+	if had_file:
+		orig.save(SND_SETTINGS)
+	elif FileAccess.file_exists(SND_SETTINGS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SND_SETTINGS))
 	main.queue_free()
 	await process_frame
