@@ -234,6 +234,7 @@ func _finish(board) -> void:
 	await _test_menu()
 	await _test_menu_main()
 	await _test_menu_review()
+	await _test_card_art()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2160,3 +2161,95 @@ func _test_menu_review() -> void:
 	await process_frame
 	DirAccess.remove_absolute(MENU_SAVE)
 	DirAccess.remove_absolute(bad)
+
+
+# --- Card art: one frame per element, numbered cards, the art window, holo foil on the enlarged card ---
+
+const CA_ELEMENTS := ["growth", "stone", "bloom", "mist", "water"]
+const CA_ELEMENT := {"gather": "growth", "awaken": "growth", "spread": "growth", "tremor": "stone",
+	"overgrow": "bloom", "mist": "mist", "flood": "water"}
+
+
+func _test_card_art() -> void:
+	var hud_script: Script = HudR
+	var consts: Dictionary = hud_script.get_script_constant_map()
+	var ids: Array = consts.IDS
+	# ELEMENT table
+	var el: Variant = consts.get("ELEMENT")
+	check(el is Dictionary, "card art: Hud has const ELEMENT")
+	if el is Dictionary:
+		check(el == CA_ELEMENT, "card art: ELEMENT is the agreed table (got %s)" % [el])
+		for id in ids:
+			check(el.get(id) in CA_ELEMENTS, "card art: ELEMENT[%s] is one of the five elements (got %s)" % [id, el.get(id)])
+	# frames per element, the old frame gone, sizes
+	for e in CA_ELEMENTS:
+		var path := "res://assets/cards/frame_%s.png" % e
+		check(ResourceLoader.exists(path), "card art: %s exists" % path)
+		if ResourceLoader.exists(path):
+			var sz: Vector2 = (load(path) as Texture2D).get_size()
+			check(sz == Vector2(600, 840), "card art: %s is 600x840 (got %s)" % [path, sz])
+	var old := "res://assets/cards/frame.png"
+	check(not ResourceLoader.exists(old) and not FileAccess.file_exists(old), "card art: frame.png is gone")
+	for id in ids:
+		var path := "res://assets/cards/%s.png" % id
+		var sz: Vector2 = (load(path) as Texture2D).get_size()
+		check(sz == Vector2(528, 416), "card art: %s is 528x416 (got %s)" % [path, sz])
+	# the art window
+	var art_rect: Variant = consts.get("ART")
+	check(art_rect == Rect2(18, 56, 264, 208), "card art: ART is Rect2(18, 56, 264, 208) (got %s)" % [art_rect])
+	# hand cards: element frame, art in the window, number, no holo
+	var hud: Variant = HudR.new()
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	var no_frame := []
+	var no_number := []
+	for id in ids:
+		var b: Button = hud.cards[id]
+		var frame := b.get_node_or_null("Frame") as TextureRect
+		if frame == null:
+			no_frame.append(id)
+		if frame != null and el is Dictionary and el.has(id):
+			var want := "res://assets/cards/frame_%s.png" % el[id]
+			check(ResourceLoader.exists(want) and frame.texture == load(want), "card art: card %s frame is %s" % [id, want])
+		var art := b.get_node_or_null("Art") as TextureRect
+		check(art != null, "card art: card %s has 'Art'" % id)
+		if art != null:
+			check(art.position == Rect2(art_rect).position and art.size == Rect2(art_rect).size,
+				"card art: card %s art sits in ART (got %s %s)" % [id, art.position, art.size])
+			check(art.material == null, "card art: hand card %s art has no material" % id)
+		var num := b.get_node_or_null("Number") as Label
+		if num == null:
+			no_number.append(id)
+		if num != null:
+			var want_num := "%d / %d" % [ids.find(id) + 1, ids.size()]
+			check(num.text == want_num, "card art: card %s number is '%s' (got '%s')" % [id, want_num, num.text])
+	check(no_frame.is_empty(), "card art: hand cards have a TextureRect child 'Frame' (missing on %s)" % [no_frame])
+	check(no_number.is_empty(), "card art: hand cards have a Label child 'Number' (missing on %s)" % [no_number])
+	# the enlarged card follows the hovered card's art and frame
+	hud.hover("tremor")
+	var zart := hud._zoom.get_node_or_null("Art") as TextureRect
+	var zframe := hud._zoom.get_node_or_null("Frame") as TextureRect
+	check(zframe != null, "card art: the enlarged card has 'Frame'")
+	check(zart != null and zart.texture == load("res://assets/cards/tremor.png"), "card art: zoom shows tremor.png")
+	if zframe != null:
+		var p := "res://assets/cards/frame_stone.png"
+		check(ResourceLoader.exists(p) and zframe.texture == load(p), "card art: zoom on tremor shows frame_stone.png")
+	hud.hover("flood")
+	check(zart != null and zart.texture == load("res://assets/cards/flood.png"), "card art: zoom shows flood.png after hovering flood")
+	if zframe != null:
+		var p := "res://assets/cards/frame_water.png"
+		check(ResourceLoader.exists(p) and zframe.texture == load(p), "card art: zoom on flood shows frame_water.png")
+	# holo foil on the enlarged card, still under Reduced motion
+	var mat: Variant = zart.material if zart != null else null
+	check(mat is ShaderMaterial and mat.shader != null and mat.shader.resource_path == "res://shaders/holo.gdshader",
+		"card art: the enlarged card's art uses shaders/holo.gdshader")
+	if mat is ShaderMaterial:
+		hud.show_settings(0, true)
+		var sp: Variant = mat.get_shader_parameter("speed")
+		check(sp is float and sp == 0.0, "card art: Reduced motion sets holo speed 0 (got %s)" % [sp])
+		hud.show_settings(0, false)
+		sp = mat.get_shader_parameter("speed")
+		check(sp is float and sp > 0.0, "card art: motion on sets holo speed > 0 (got %s)" % [sp])
+	hud.free()
+	await process_frame
