@@ -32,7 +32,7 @@ mechanics wholesale from any existing game.
 - `scripts/sound.gd`: music (darkens during the settlers' turn: `set_tense`) and sound effects; `CUES` table (one row per sound), pure `for_effect` / `for_step` / `for_result` map card effects and settler steps to cues. Buses Master / Music (low-pass) / Sfx in `default_bus_layout.tres`. View only.
 - `assets/audio/`: baked by `tools/bake_audio.sh` (downloads the CC0 packs, trims, levels, synthesizes the wind; needs ffmpeg; then `--import`)
 - `scripts/hud.gd`: game-mode HUD: card hand (hover enlarges), status panel, event log, Undo / End turn, Speed / Reduced motion, the settlers' turn banner; `card(s, id)` is pure and tested. View only.
-- `art/cards/*.svg` → `assets/cards/*.png`: card art and frame, written by `tools/draw_cards.py`, baked by `tools/bake_cards.sh` (headless Chrome; rerun both after editing, then `--import`)
+- `art/cards/*.svg` → `assets/cards/*.png`: card art (264×208 window, the lit spirit in a scene per card) and one frame per element (`Hud.ELEMENT`: growth, stone, bloom, mist, water), written by `tools/draw_cards.py`, baked by `tools/bake_cards.sh` (headless Chrome; rerun both after editing, then `--import`; keep mipmaps on: the hand draws them at 0.5). `shaders/holo.gdshader` shines on the enlarged card (still under Reduced motion)
 - `scripts/settlements.gd`: demo village, farms, lumber camp, construction site, ruin (`MapData.set_improvement` checks the terrain and sets the ground). Pure data.
 - `scripts/rivers.gd`: rivers along hex edges (priority-flood over corners); `map.rivers.between(a, b)`, `.touches(c)`. Pure data.
 - `scripts/board_view.gd`: renders MapData (terrain, grid, hover/select), picking; `refresh(c)` after changing a hex. No rules.

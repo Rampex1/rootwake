@@ -235,6 +235,7 @@ func _finish(board) -> void:
 	await _test_menu_main()
 	await _test_menu_review()
 	await _test_card_art()
+	await _test_card_art_review()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2252,4 +2253,34 @@ func _test_card_art() -> void:
 		sp = mat.get_shader_parameter("speed")
 		check(sp is float and sp > 0.0, "card art: motion on sets holo speed > 0 (got %s)" % [sp])
 	hud.free()
+	await process_frame
+
+
+## Review fixes: toggling Reduced motion in a game stops the holo at once; frames keep mipmaps (drawn at
+## 0.5 in the hand); every card's rules text fits its box; the flying copy wears its element's frame.
+func _test_card_art_review() -> void:
+	var hud = HudR.new()
+	root.add_child(hud)
+	var g = load("res://scripts/game.gd").new()
+	g.start(5)
+	hud.show_game(g)
+	hud.show_settings(0, false)
+	hud.hover("flood")
+	await process_frame
+	var mat: ShaderMaterial = hud._zoom.get_node("Art").material
+	hud.motion_check.button_pressed = true
+	check(mat.get_shader_parameter("speed") == 0.0, "card art review: ticking Reduced motion stills the holo")
+	hud.motion_check.button_pressed = false
+	check(mat.get_shader_parameter("speed") > 0.0, "card art review: unticking it starts the holo again")
+	for e in ["growth", "stone", "bloom", "mist", "water"]:
+		var t: Texture2D = load("res://assets/cards/frame_%s.png" % e)
+		check(t.get_image().has_mipmaps(), "card art review: frame_%s has mipmaps" % e)
+	for id in HudR.IDS:
+		var text: RichTextLabel = hud.cards[id].get_node("Text")
+		await process_frame
+		check(text.get_content_height() <= text.size.y, "card art review: %s's rules text fits (%d > %d)" % [id, text.get_content_height(), text.size.y])
+	var copy: Control = hud.fly("tremor", Vector2(400, 300))
+	check(copy.get_node("Frame").texture == load("res://assets/cards/frame_stone.png"), "card art review: the flying copy wears its element's frame")
+	check(copy.get_node("Number").text == "4 / 7", "card art review: the flying copy has its number")
+	hud.queue_free()
 	await process_frame

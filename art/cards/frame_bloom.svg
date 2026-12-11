@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="840" viewBox="0 0 300 420">
+<defs><linearGradient id="trim" x1="0" y1="0" x2="1" y2="1"><stop offset="0.0" stop-color="#fde8ee"/><stop offset="0.25" stop-color="#c98a9a"/><stop offset="0.5" stop-color="#f4d2dc"/><stop offset="0.75" stop-color="#8a5664"/><stop offset="1.0" stop-color="#e8bcc8"/></linearGradient><linearGradient id="panel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#244232"/><stop offset="1" stop-color="#0f2218"/></linearGradient><filter id="panelTex" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.01 0.06" numOctaves="3" seed="13"/><feColorMatrix type="matrix" values="0 0 0 0 0.85  0 0 0 0 0.6  0 0 0 0 0.75  1.6 0 0 0 -0.95"/></filter><radialGradient id="gem" cx="0.35" cy="0.3" r="0.75"><stop offset="0" stop-color="#fff0f6"/><stop offset="0.3" stop-color="#f29ac0"/><stop offset="0.75" stop-color="#a8416e"/><stop offset="1" stop-color="#5a1838"/></radialGradient><linearGradient id="parch" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6efe8"/><stop offset="1" stop-color="#e8ddd6"/></linearGradient><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3"/><feColorMatrix values="0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.10 0"/></filter><mask id="hole"><rect width="300" height="420" fill="#fff"/><rect x="18" y="56" width="264" height="208" rx="7" fill="#000"/></mask></defs>
+<g mask="url(#hole)">
+<rect x="0" y="0" width="300" height="420" rx="16" fill="url(#trim)"/>
+<rect x="9" y="9" width="282" height="402" rx="11" fill="url(#panel)"/>
+<rect x="9" y="9" width="282" height="402" rx="11" filter="url(#panelTex)" opacity="0.35"/>
+<rect x="9.5" y="9.5" width="281" height="401" rx="11" fill="none" stroke="#000" stroke-opacity="0.5" stroke-width="1"/>
+<circle cx="26" cy="33" r="9" fill="#0f2218" stroke="url(#trim)" stroke-width="1.4"/>
+<g transform="translate(26 33) scale(0.95)" fill="#f6a8c8" stroke="#f6a8c8" stroke-width="0"><ellipse cx="3.20" cy="0.00" rx="2.8" ry="1.9" transform="rotate(0 3.20 0.00)"/><ellipse cx="0.99" cy="3.04" rx="2.8" ry="1.9" transform="rotate(72 0.99 3.04)"/><ellipse cx="-2.59" cy="1.88" rx="2.8" ry="1.9" transform="rotate(144 -2.59 1.88)"/><ellipse cx="-2.59" cy="-1.88" rx="2.8" ry="1.9" transform="rotate(216 -2.59 -1.88)"/><ellipse cx="0.99" cy="-3.04" rx="2.8" ry="1.9" transform="rotate(288 0.99 -3.04)"/><circle r="1.6" fill="#ffe680"/></g>
+<circle cx="266" cy="33" r="19" fill="#000" opacity="0.6"/><circle cx="266" cy="33" r="17" fill="url(#gem)" stroke="url(#trim)" stroke-width="2.2"/>
+<path d="M256 24 C260 20 266 19 270 21" stroke="#fff" stroke-width="2" fill="none" opacity="0.7" stroke-linecap="round"/>
+<rect x="16" y="54" width="268" height="212" rx="9" fill="url(#trim)"/>
+<rect x="18" y="56" width="264" height="208" rx="7" fill="#000"/>
+<path d="M22 274 H278 L284 283 L278 292 H22 L16 283Z" fill="#18281e" stroke="url(#trim)" stroke-width="1.2"/>
+<g transform="translate(30 283) scale(0.7)" fill="#f6a8c8" stroke="#f6a8c8" stroke-width="0"><ellipse cx="3.20" cy="0.00" rx="2.8" ry="1.9" transform="rotate(0 3.20 0.00)"/><ellipse cx="0.99" cy="3.04" rx="2.8" ry="1.9" transform="rotate(72 0.99 3.04)"/><ellipse cx="-2.59" cy="1.88" rx="2.8" ry="1.9" transform="rotate(144 -2.59 1.88)"/><ellipse cx="-2.59" cy="-1.88" rx="2.8" ry="1.9" transform="rotate(216 -2.59 -1.88)"/><ellipse cx="0.99" cy="-3.04" rx="2.8" ry="1.9" transform="rotate(288 0.99 -3.04)"/><circle r="1.6" fill="#ffe680"/></g>
+<rect x="18" y="298" width="264" height="92" rx="7" fill="url(#parch)" stroke="#b08a96" stroke-width="1"/>
+<rect x="18" y="298" width="264" height="92" rx="7" filter="url(#grain)"/>
+<g transform="translate(236 344) scale(4.2)" fill="#b08a96" stroke="#b08a96" stroke-width="0" opacity="0.12"><ellipse cx="3.20" cy="0.00" rx="2.8" ry="1.9" transform="rotate(0 3.20 0.00)"/><ellipse cx="0.99" cy="3.04" rx="2.8" ry="1.9" transform="rotate(72 0.99 3.04)"/><ellipse cx="-2.59" cy="1.88" rx="2.8" ry="1.9" transform="rotate(144 -2.59 1.88)"/><ellipse cx="-2.59" cy="-1.88" rx="2.8" ry="1.9" transform="rotate(216 -2.59 -1.88)"/><ellipse cx="0.99" cy="-3.04" rx="2.8" ry="1.9" transform="rotate(288 0.99 -3.04)"/><circle r="1.6" fill="#ffe680"/></g>
+<path d="M60 362 H240" stroke="#b08a96" stroke-width="0.8" opacity="0.8"/>
+<text x="22" y="404" font-family="Georgia, 'Times New Roman', serif" font-size="7.5" letter-spacing="1" fill="#d0a8b4">ROOTWAKE</text>
+<g fill="#d0a8b4"><path d="M146 400 l2 -3 l2 3 l-2 3Z"/><path d="M152 400 l2 -3 l2 3 l-2 3Z" opacity="0.5"/><path d="M140 400 l2 -3 l2 3 l-2 3Z" opacity="0.5"/></g>
+</g>
+</svg>

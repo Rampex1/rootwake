@@ -17,9 +17,17 @@ signal menu  # the Menu button: open the pause menu
 const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
 const GROWTH := ["gather", "awaken", "spread"]
 const INSTANT := ["gather", "awaken"]  # played on click; the other cards wait for a hex
-const FACE := Vector2(300, 420)  # card face size (frame.png at 1x)
+const FACE := Vector2(300, 420)  # card face size (the frame PNGs at 1x)
 const HAND_SCALE := 0.5
-const ART := Rect2(26, 58, 248, 192)  # the frame's art window
+const ART := Rect2(18, 56, 264, 208)  # the frames' art window
+## Each card's element: its frame (assets/cards/frame_<element>.png) and ink colours.
+const ELEMENT := {"gather": "growth", "awaken": "growth", "spread": "growth", "tremor": "stone",
+	"overgrow": "bloom", "mist": "mist", "flood": "water"}
+const INK := {  # element -> [type line, footer number]
+	"growth": [Color("e9e2c0"), Color("c9b98a")], "stone": [Color("ecdccb"), Color("b8aa9a")],
+	"bloom": [Color("f0dde4"), Color("d0a8b4")], "mist": [Color("e2e0f2"), Color("aeaac4")],
+	"water": [Color("cfe3f5"), Color("9fb4c8")]}
+const HOLO_SPEED := 0.22  # holo sweeps per second on the enlarged card (0 under Reduced motion)
 const LIFT := 18.0  # hovered / armed card rises this much
 const ZOOM_LEFT := 324.0  # the enlarged card stays right of the status panel
 const STEP_TITLES := ["Towns act", "Fields wear out", "Scars spread", "Towns recover", "Ships land",
@@ -60,6 +68,7 @@ var _state: GameState
 var _resolving := false  # the settlers' turn is playing back
 var _armed := ""
 var _hovered := ""
+var _holo := ShaderMaterial.new()  # the enlarged card's shine
 
 
 func _init() -> void:
@@ -67,6 +76,8 @@ func _init() -> void:
 		f.font_names = PackedStringArray(["Georgia", "Times New Roman", "serif"])
 	_serif_bold.font_weight = 700
 	_serif_italic.font_italic = true
+	_holo.shader = load("res://shaders/holo.gdshader")
+	_holo.set_shader_parameter("speed", HOLO_SPEED)
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE  # clicks on empty space reach the board
@@ -205,7 +216,9 @@ func _init() -> void:
 	speed_button.pressed.connect(func():
 		show_settings((_speed + 1) % SPEEDS.size(), motion_check.button_pressed)
 		_emit_settings())
-	motion_check.toggled.connect(func(_on): _emit_settings())
+	motion_check.toggled.connect(func(on):
+		_holo.set_shader_parameter("speed", 0.0 if on else HOLO_SPEED)  # the shine stops at once, not at the next launch
+		_emit_settings())
 	undo_button.text = "↶  Undo"
 	end_button.text = "End turn  ⏎"
 	for pair in [[undo_button, Color(0.09, 0.12, 0.1, 0.93), Color("f3efe2")], [end_button, Color("c8892f"), Color("1d1608")]]:
@@ -369,6 +382,7 @@ func show_settings(speed: int, reduced: bool) -> void:
 	_speed = speed
 	speed_button.text = "Speed: " + SPEEDS[speed]
 	motion_check.set_pressed_no_signal(reduced)
+	_holo.set_shader_parameter("speed", 0.0 if reduced else HOLO_SPEED)
 
 
 ## Shows the volume levels without emitting levels_changed.
@@ -400,12 +414,14 @@ func hover(id: String) -> void:
 		return
 	if _zoom.get_child_count() == 1:  # built on first use
 		_build_face(_zoom, "")
+		(_zoom.get_node("Art") as TextureRect).material = _holo
 		_zoom.move_child(_zoom_note, -1)
 	var c := card(_state, id)
 	if _resolving:
 		c.usable = false
 		c.reason = "the settlers are still moving"
 	(_zoom.get_node("Art") as TextureRect).texture = load("res://assets/cards/%s.png" % id)
+	_dress(_zoom, id)
 	_fill(_zoom, c)
 	if c.usable:
 		if id == _armed:
@@ -427,7 +443,7 @@ func _lift() -> void:
 		cards[k].position.y = 0.0 if k == _hovered or k == _armed else LIFT
 
 
-## The card face's children, at FACE size: art, frame, title, cost gem, type line, rules, flavor.
+## The card face's children, at FACE size: art, frame, title, cost gem, type line, rules, flavor, number.
 func _build_face(parent: Control, id: String) -> void:
 	var art := TextureRect.new()
 	art.name = "Art"
@@ -439,44 +455,63 @@ func _build_face(parent: Control, id: String) -> void:
 		art.texture = load("res://assets/cards/%s.png" % id)
 	parent.add_child(art)
 	var frame := TextureRect.new()
+	frame.name = "Frame"
 	frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	frame.stretch_mode = TextureRect.STRETCH_SCALE
-	frame.texture = load("res://assets/cards/frame.png")
 	frame.size = FACE
 	parent.add_child(frame)
-	_label(parent, "Title", Rect2(44, 24, 200, 28), _serif_bold, 20, Color("f6e7c1"))
-	var gem := _label(parent, "Gem", Rect2(247, 23, 30, 30), _serif_bold, 21, Color("2a1606"))
+	var title := _label(parent, "Title", Rect2(40, 17, 200, 32), _serif_bold, 23, Color("f4f8ff"))
+	title.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
+	title.add_theme_constant_override("outline_size", 5)
+	var gem := _label(parent, "Gem", Rect2(249, 16, 34, 34), _serif_bold, 20, Color.WHITE)
 	gem.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var ty := _label(parent, "Type", Rect2(26, 256, 248, 22), _serif, 10, Color("e8cf96"))
+	gem.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
+	gem.add_theme_constant_override("outline_size", 4)
+	var ty := _label(parent, "Type", Rect2(35, 274, 230, 18), _serif, 10, Color.WHITE)
 	ty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var text := RichTextLabel.new()
 	text.name = "Text"
 	text.bbcode_enabled = true
 	text.scroll_active = false
-	text.position = Vector2(38, 292)
-	text.size = Vector2(226, 70)
+	text.position = Vector2(30, 304)
+	text.size = Vector2(240, 58)
 	text.add_theme_font_override("normal_font", _serif)
 	text.add_theme_font_override("bold_font", _serif_bold)
-	text.add_theme_font_size_override("normal_font_size", 14)
-	text.add_theme_font_size_override("bold_font_size", 14)
-	text.add_theme_color_override("default_color", Color("2e2216"))
+	text.add_theme_font_size_override("normal_font_size", 13)
+	text.add_theme_font_size_override("bold_font_size", 13)
+	text.add_theme_color_override("default_color", Color("1b2633"))
 	parent.add_child(text)
-	var fl := _label(parent, "Flavor", Rect2(38, 362, 226, 30), _serif_italic, 11, Color("6a5636"))
+	var fl := _label(parent, "Flavor", Rect2(30, 364, 240, 24), _serif_italic, 11, Color("4a5a6a"))
 	fl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var num := _label(parent, "Number", Rect2(200, 391, 78, 14), _serif, 8, Color.WHITE)
+	num.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	if id != "":
+		_dress(parent, id)
 	for n in parent.get_children():
 		if n is Control:
 			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+## Puts card id's element on a face: its frame, number and inks.
+func _dress(face: Control, id: String) -> void:
+	var e: String = ELEMENT[id]
+	(face.get_node("Frame") as TextureRect).texture = load("res://assets/cards/frame_%s.png" % e)
+	(face.get_node("Type") as Label).add_theme_color_override("font_color", INK[e][0])
+	var num := face.get_node("Number") as Label
+	num.text = "%d / %d" % [IDS.find(id) + 1, IDS.size()]
+	num.add_theme_color_override("font_color", INK[e][1])
 
 
 func _label(parent: Control, n: String, r: Rect2, font: Font, px: int, col: Color) -> Label:
 	var l := Label.new()
 	l.name = n
 	l.position = r.position
-	l.size = r.size
 	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	l.add_theme_font_override("font", font)
 	l.add_theme_font_size_override("font_size", px)
 	l.add_theme_color_override("font_color", col)
+	l.size = r.size  # after the font size: a size set first is clamped to the default font's height
 	parent.add_child(l)
 	return l
 

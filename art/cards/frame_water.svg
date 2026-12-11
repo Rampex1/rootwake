@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="840" viewBox="0 0 300 420">
+<defs><linearGradient id="trim" x1="0" y1="0" x2="1" y2="1"><stop offset="0.0" stop-color="#f4f8fc"/><stop offset="0.25" stop-color="#9fb4c8"/><stop offset="0.5" stop-color="#e2ecf5"/><stop offset="0.75" stop-color="#7d95ad"/><stop offset="1.0" stop-color="#d6e2ee"/></linearGradient><linearGradient id="panel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a3a5c"/><stop offset="1" stop-color="#0b1c30"/></linearGradient><filter id="panelTex" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.01 0.06" numOctaves="3" seed="13"/><feColorMatrix type="matrix" values="0 0 0 0 0.55  0 0 0 0 0.75  0 0 0 0 0.95  1.6 0 0 0 -0.95"/></filter><radialGradient id="gem" cx="0.35" cy="0.3" r="0.75"><stop offset="0" stop-color="#f2fbff"/><stop offset="0.3" stop-color="#7cc8f2"/><stop offset="0.75" stop-color="#1d5f9a"/><stop offset="1" stop-color="#0c2f55"/></radialGradient><linearGradient id="parch" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3f1e8"/><stop offset="1" stop-color="#dfe3de"/></linearGradient><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3"/><feColorMatrix values="0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0.10 0"/></filter><mask id="hole"><rect width="300" height="420" fill="#fff"/><rect x="18" y="56" width="264" height="208" rx="7" fill="#000"/></mask></defs>
+<g mask="url(#hole)">
+<rect x="0" y="0" width="300" height="420" rx="16" fill="url(#trim)"/>
+<rect x="9" y="9" width="282" height="402" rx="11" fill="url(#panel)"/>
+<rect x="9" y="9" width="282" height="402" rx="11" filter="url(#panelTex)" opacity="0.35"/>
+<rect x="9.5" y="9.5" width="281" height="401" rx="11" fill="none" stroke="#000" stroke-opacity="0.5" stroke-width="1"/>
+<circle cx="26" cy="33" r="9" fill="#0b1c30" stroke="url(#trim)" stroke-width="1.4"/>
+<g transform="translate(26 33) scale(0.95)" fill="#8fd3ff" stroke="#8fd3ff" stroke-width="0"><path d="M0 -6 C3 -2 5 1 5 3 C5 6 3 8 0 8 C-3 8 -5 6 -5 3 C-5 1 -3 -2 0 -6Z"/></g>
+<circle cx="266" cy="33" r="19" fill="#000" opacity="0.6"/><circle cx="266" cy="33" r="17" fill="url(#gem)" stroke="url(#trim)" stroke-width="2.2"/>
+<path d="M256 24 C260 20 266 19 270 21" stroke="#fff" stroke-width="2" fill="none" opacity="0.7" stroke-linecap="round"/>
+<rect x="16" y="54" width="268" height="212" rx="9" fill="url(#trim)"/>
+<rect x="18" y="56" width="264" height="208" rx="7" fill="#000"/>
+<path d="M22 274 H278 L284 283 L278 292 H22 L16 283Z" fill="#0c1f33" stroke="url(#trim)" stroke-width="1.2"/>
+<g transform="translate(30 283) scale(0.7)" fill="#8fd3ff" stroke="#8fd3ff" stroke-width="0"><path d="M0 -6 C3 -2 5 1 5 3 C5 6 3 8 0 8 C-3 8 -5 6 -5 3 C-5 1 -3 -2 0 -6Z"/></g>
+<rect x="18" y="298" width="264" height="92" rx="7" fill="url(#parch)" stroke="#7d95ad" stroke-width="1"/>
+<rect x="18" y="298" width="264" height="92" rx="7" filter="url(#grain)"/>
+<g transform="translate(236 344) scale(4.2)" fill="#7d95ad" stroke="#7d95ad" stroke-width="0" opacity="0.12"><path d="M0 -6 C3 -2 5 1 5 3 C5 6 3 8 0 8 C-3 8 -5 6 -5 3 C-5 1 -3 -2 0 -6Z"/></g>
+<path d="M60 362 H240" stroke="#7d95ad" stroke-width="0.8" opacity="0.8"/>
+<text x="22" y="404" font-family="Georgia, 'Times New Roman', serif" font-size="7.5" letter-spacing="1" fill="#9fb4c8">ROOTWAKE</text>
+<g fill="#9fb4c8"><path d="M146 400 l2 -3 l2 3 l-2 3Z"/><path d="M152 400 l2 -3 l2 3 l-2 3Z" opacity="0.5"/><path d="M140 400 l2 -3 l2 3 l-2 3Z" opacity="0.5"/></g>
+</g>
+</svg>
