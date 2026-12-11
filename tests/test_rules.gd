@@ -547,6 +547,7 @@ func _init() -> void:
 	_test_settler_playback_review()
 	_test_card_effects()
 	_test_card_effects_review()
+	_test_playtest()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -3277,3 +3278,46 @@ func _test_card_effects_review() -> void:
 		found = true
 		break
 	check(found, "moved fixture: a game with an Overgrow target on a farm")
+
+
+# --- Playtest mode: Game.start_playtest(seed), a mid-game position where every power can be tried ---
+
+func _test_playtest() -> void:
+	var n := Game.new()
+	n.start(3)
+	var pv: Variant = n.get("playtest")
+	check(typeof(pv) == TYPE_BOOL and not pv, "playtest is false after start (got %s)" % [pv])
+	if not n.has_method("start_playtest"):
+		check(false, "Game.start_playtest(seed) exists")
+		return
+	for sd in 20:
+		var g := Game.new()
+		g.call("start_playtest", sd)
+		var s: GameState = g.state
+		check(g.get("playtest") == true, "playtest is true after start_playtest (seed %d)" % sd)
+		check(s.phase == GameState.Phase.GROWTH, "playtest starts in GROWTH (seed %d, phase %d)" % [sd, s.phase])
+		check(s.energy == 99, "playtest energy is 99 (seed %d, got %d)" % [sd, s.energy])
+		for id in ALL_POWERS:
+			check(id in s.powers, "playtest owns %s (seed %d, powers %s)" % [id, sd, s.powers])
+		check(s.towns.any(func(t): return t.alive), "playtest has a live town (seed %d)" % sd)
+		check(not Rules.targets(s, {"type": "growth", "option": "spread"}).is_empty(), "playtest: Spread has a target (seed %d)" % sd)
+		var g2 := Game.new()
+		g2.call("start_playtest", sd)
+		check(g2.state.digest() == s.digest(), "playtest is deterministic (seed %d)" % sd)
+		check(g.act(_gather()), "playtest: Gather plays (seed %d, refusal %s)" % [sd, g.refusal])
+		for id in ALL_POWERS:
+			check(not Rules.targets(s, {"type": "power", "id": id}).is_empty(), "playtest after Gather: %s has a target (seed %d)" % [id, sd])
+		var floods := Rules.targets(s, {"type": "power", "id": "flood"})
+		check(floods.any(func(c): return s.owner.has(c) or Hex.neighbors(c).any(func(q): return s.owner.has(q))),
+			"playtest: a Flood target has a town farm or camp on or next to it (seed %d)" % sd)
+		if floods.is_empty():
+			continue
+		var after_gather := s.digest()
+		check(g.act(_pw("flood", floods[0])), "playtest: Flood plays on its first target (seed %d)" % sd)
+		check(g.undo(), "playtest: undo takes back the Flood (seed %d)" % sd)
+		check(g.state.digest() == after_gather, "playtest: undo restores the state right after Gather (seed %d)" % sd)
+		check(g.act(_pw("flood", floods[0])), "playtest: Flood plays again after undo (seed %d)" % sd)
+	var back := Game.new()
+	back.call("start_playtest", 3)
+	back.start(3)
+	check(back.get("playtest") == false, "start after start_playtest clears playtest")

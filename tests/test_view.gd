@@ -229,6 +229,7 @@ func _finish(board) -> void:
 	await _test_settler_playback_review(board)
 	await _test_card_effects(board)
 	await _test_card_effects_review(board)
+	await _test_playtest_main()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1417,5 +1418,67 @@ func _ce_main() -> void:
 		break
 	check(broke, "main fixture: a Tremor target")
 	Engine.time_scale = 1.0
+	main.queue_free()
+	await process_frame
+
+
+# --- Playtest mode in main: P starts a playtest on the current seed, N a normal game ---
+
+func _pt_status(main) -> String:
+	return main.hud._status.get_parsed_text()
+
+
+## The digest of a fresh playtest on seed, or 0 when Game has no start_playtest yet.
+func _pt_digest(sd: int) -> int:
+	var g := Game.new()
+	if not g.has_method("start_playtest"):
+		return 0
+	g.call("start_playtest", sd)
+	return g.state.digest()
+
+
+func _test_playtest_main() -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._speed = HudR.SPEEDS.size() - 1  # Instant: no cards in flight
+	var sd: int = main._seed
+	var want := _pt_digest(sd)
+	check(want != 0, "playtest main: Game.start_playtest exists")
+	check(main.game == null, "playtest main: starts on the demo island")
+
+	# a normal game's status starts with SEED, so the PLAYTEST check below means something
+	main._key(KEY_N)
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == false, "N starts a normal game (playtest false)")
+	check(_pt_status(main).begins_with("SEED"), "normal game: status starts with SEED (got %s)" % _pt_status(main).left(20))
+
+	# P from the demo island
+	main._generate(sd)
+	main._key(KEY_P)
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == true, "P on the demo island starts a playtest")
+	check(main.game != null and main.game.state.digest() == want, "P on the demo island: the playtest of the current seed")
+	check(main.game != null and _pt_status(main).begins_with("PLAYTEST"), "playtest: status starts with PLAYTEST (got %s)" % (_pt_status(main).left(20) if main.game != null else "no game"))
+
+	# P from a running playtest: a fresh one
+	if main.game != null:
+		main.game.act({"type": "growth", "option": "gather"})
+	main._key(KEY_P)
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == true and main.game.state.digest() == want, "P in a playtest starts a fresh playtest")
+
+	# N from a playtest: a normal game
+	main._key(KEY_N)
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == false, "N after a playtest starts a normal game")
+	check(_pt_status(main).begins_with("SEED"), "N after a playtest: status starts with SEED again (got %s)" % _pt_status(main).left(20))
+
+	# P from a running normal game
+	main._key(KEY_P)
+	await process_frame
+	check(main.game != null and main.game.get("playtest") == true and main.game.state.digest() == want, "P in a normal game starts a playtest of the current seed")
+	check(_pt_status(main).begins_with("PLAYTEST"), "P in a normal game: status starts with PLAYTEST (got %s)" % _pt_status(main).left(20))
 	main.queue_free()
 	await process_frame
