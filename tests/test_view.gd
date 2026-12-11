@@ -236,6 +236,7 @@ func _finish(board) -> void:
 	await _test_menu_review()
 	await _test_card_art()
 	await _test_card_art_review()
+	await _test_cast(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1219,7 +1220,7 @@ func _ce_hud() -> void:
 	if H == null:
 		return
 	var secs: Variant = (H as Script).get_script_constant_map().get("FLY_SECONDS")
-	check(secs is float and is_equal_approx(secs, 0.3), "Hud.FLY_SECONDS is 0.3 (got %s)" % [secs])
+	check(secs is float and is_equal_approx(secs, 0.55), "Hud.FLY_SECONDS is 0.55 (got %s)" % [secs])
 	var hud: Variant = H.new()
 	var ok := true
 	for f in ["fly", "energy_point"]:
@@ -2284,3 +2285,261 @@ func _test_card_art_review() -> void:
 	check(copy.get_node("Number").text == "4 / 7", "card art review: the flying copy has its number")
 	hud.queue_free()
 	await process_frame
+
+
+# --- Cast: the card's flight (lift, arc, impact), 2× in main, and the richer board effects ---
+
+const CAST_ELEMENTS := ["growth", "stone", "bloom", "mist", "water"]
+
+
+func _test_cast(board) -> void:
+	await _cast_fly()
+	await _cast_main()
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		await _cast_effects(board, fx, m)
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+## Steps every live tween by `seconds`, in slices of at most dt (tweens started on the way get stepped too).
+func _cast_step(seconds: float, dt := 0.02) -> void:
+	var left := seconds
+	while left > 1e-6:
+		var s := minf(dt, left)
+		for tw in get_processed_tweens():
+			tw.custom_step(s)
+		left -= s
+
+
+func _cast_rgb(a: Color, b: Color) -> bool:
+	return absf(a.r - b.r) < 0.02 and absf(a.g - b.g) < 0.02 and absf(a.b - b.b) < 0.02
+
+
+## The flying copy's centre (it pivots at its centre, so scale and rotation don't move it).
+func _cast_centre(c: Control) -> Vector2:
+	return c.position + HudR.FACE / 2.0
+
+
+## The copy of card id has a "Glow" and a "Trail" in colour col.
+func _cast_colors(c: Control, id: String, col: Color) -> void:
+	var gl := c.find_child("Glow", true, false)
+	check(gl is CanvasItem, "cast fly %s: the copy has a Glow (CanvasItem)" % id)
+	if gl is CanvasItem:
+		check(_cast_rgb(gl.modulate, col), "cast fly %s: the Glow's modulate is GLOW's %s (got %s)" % [id, col, gl.modulate])
+	var tr := c.find_child("Trail", true, false)
+	check(tr is CPUParticles2D, "cast fly %s: the copy has a Trail (CPUParticles2D)" % id)
+	if tr is CPUParticles2D:
+		check(_cast_rgb(tr.color, col), "cast fly %s: the Trail's colour is GLOW's %s (got %s)" % [id, col, tr.color])
+
+
+# 1. Hud.fly: lift (up and bigger), arc (tilted), landing at `to`, an Impact there; GLOW colours; `seconds`
+func _cast_fly() -> void:
+	var s: Script = HudR
+	var glow: Variant = s.get_script_constant_map().get("GLOW")
+	var has_glow: bool = glow is Dictionary and CAST_ELEMENTS.all(func(k): return glow.get(k) is Color)
+	check(has_glow, "cast: Hud.GLOW maps growth, stone, bloom, mist and water to Colors (got %s)" % [glow])
+	var hud = HudR.new()
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	root.add_child(hud)
+	await process_frame
+	var secs: float = HudR.FLY_SECONDS
+	var to: Vector2 = hud.cards["tremor"].get_global_rect().get_center() + Vector2(-400, -350)  # up and to the left
+	var c: Control = hud.fly("tremor", to)
+	check(c.pivot_offset == HudR.FACE / 2.0, "cast fly: the copy pivots at its centre (pivot_offset %s)" % c.pivot_offset)
+	if has_glow:
+		_cast_colors(c, "tremor", glow[HudR.ELEMENT["tremor"]])
+	var c0 := _cast_centre(c)
+	_cast_step(0.1)
+	check(_cast_centre(c).y < c0.y and c.scale.x > HudR.HAND_SCALE,
+		"cast lift: at 0.1 s the copy is above its start and bigger than HAND_SCALE (centre %s from %s, scale %s)" % [_cast_centre(c), c0, c.scale])
+	_cast_step(secs * 0.6 - 0.1)
+	check(is_instance_valid(c) and absf(c.rotation) > 0.01, "cast arc: at 0.6 × FLY_SECONDS the copy tilts (rotation %s)" % (c.rotation if is_instance_valid(c) else "freed"))
+	_cast_step(secs * 0.4 + 0.01)
+	var d: float = _cast_centre(c).distance_to(to) if is_instance_valid(c) else INF
+	check(d < 10.0, "cast landing: at FLY_SECONDS the copy's centre is within 10 px of to (%.1f px)" % d)
+	var impact: Node = hud.get_node_or_null("Impact")
+	check(impact is Control, "cast impact: on landing the HUD has an Impact (Control)")
+	if impact is Control:
+		var at: Vector2 = (impact as Control).get_global_rect().get_center()
+		check(at.distance_to(to) < 20.0, "cast impact: its centre %s is within 20 px of to %s" % [at, to])
+	_sp_finish_tweens()
+	await process_frame
+	await process_frame
+	if impact != null:
+		check(not is_instance_valid(impact), "cast impact: freed after it settles")
+
+	var f: Control = hud.fly("flood", to)
+	if has_glow:
+		_cast_colors(f, "flood", glow[HudR.ELEMENT["flood"]])
+	await _ce_settle()
+
+	var q: Control = hud.fly("tremor", to, 0.2)
+	_cast_step(0.21)
+	d = _cast_centre(q).distance_to(to) if is_instance_valid(q) else INF
+	check(d < 10.0, "cast fly(id, to, 0.2): at 0.21 s the copy's centre is within 10 px of to (%.1f px)" % d)
+	hud.queue_free()
+	await _ce_settle()
+
+
+# 2. main at 2×: a play lands after FLY_SECONDS / 2 (+0.01) and its effects are playing
+func _cast_main() -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._reduced = false
+	main._start_game(main._seed, true)
+	check(main.game.act({"type": "growth", "option": "gather"}), "cast main fixture: Gather in a playtest")
+	main._speed = 1
+	var ts := Rules.targets(main.game.state, {"type": "power", "id": "tremor"})
+	check(not ts.is_empty(), "cast main fixture: a Tremor target")
+	if not ts.is_empty():
+		main._play({"type": "power", "id": "tremor", "target": ts[0]})
+		check(not main._landings.is_empty() and main.effects.get_child_count() == 0, "cast main 2×: the card is in flight, no effects yet")
+		for tw in get_processed_tweens():
+			tw.custom_step(HudR.FLY_SECONDS / 2.0 + 0.01)
+		check(main._landings.is_empty(), "cast main 2×: the card has landed after FLY_SECONDS / 2 + 0.01")
+		check(main.effects.get_child_count() > 0, "cast main 2×: the effects play after FLY_SECONDS / 2 + 0.01")
+	main._speed = 0
+	main.queue_free()
+	await _ce_settle()
+
+
+## fx's direct children tagged part `name`.
+func _cast_parts(fx: Node, name: String) -> Array:
+	return fx.get_children().filter(func(n): return n.get_meta("part", "") == name)
+
+
+## The ground at hex h is land (above 0.02) and level within 0.15 at 0.6 from its centre.
+func _cast_flat(tm, h: Vector2i) -> bool:
+	var p := Hex.to_world(h)
+	var y: float = tm.height_at(Vector2(p.x, p.z))
+	if y <= 0.02:
+		return false
+	for i in 6:
+		var o := Vector2(p.x, p.z) + Vector2.from_angle(TAU * i / 6.0) * 0.6
+		if absf(tm.height_at(o) - y) > 0.15:
+			return false
+	return true
+
+
+## The horizontal distance of the node's children from its origin, on average.
+func _cast_spread(holder: Node3D) -> float:
+	var sum := 0.0
+	for p in holder.get_children():
+		sum += Vector2(p.position.x, p.position.z).length()
+	return sum / maxi(holder.get_child_count(), 1)
+
+
+# 3. EffectsView.play: a light flash per play (not text), each kind's parts, and nothing after 2.6 s
+func _cast_effects(board, fx: Variant, m: MapData) -> void:
+	var tm = board.terrain
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	var flat := keys.filter(func(h): return _cast_flat(tm, h) and Hex.neighbors(h).all(func(n): return _cast_flat(tm, n)))
+	check(not flat.is_empty(), "cast fixture: a level land hex with level land all round")
+	if flat.is_empty():
+		return
+	var c: Vector2i = flat[0]
+	var from := c + Vector2i(-2, 0)
+	for kind in CE_KINDS:
+		await _ce_settle()
+		var e := _ce_entry(kind, c)
+		if kind == "ring":
+			e["from"] = from
+		fx.play(e, tm, false)
+		var t := 0.0  # seconds stepped since the play
+		var flashes := _cast_parts(fx, "flash")
+		if kind == "text":
+			check(flashes.is_empty(), "cast text: no flash")
+		else:
+			check(flashes.size() == 1 and flashes[0] is OmniLight3D, "cast %s: one flash, an OmniLight3D (%d)" % [kind, flashes.size()])
+		match kind:
+			"motes":
+				var n: int = e.hexes.size()
+				var cols := _cast_parts(fx, "column").size()
+				var rings := _cast_parts(fx, "ring").size()
+				check(cols == n and rings == n, "cast motes: one column and one ring per hex (%d, %d for %d hexes)" % [cols, rings, n])
+			"ring":
+				_cast_beads(fx, from)
+			"tremor":
+				var cracks := _cast_parts(fx, "crack").size()
+				var waves := _cast_parts(fx, "shockwave").size()
+				check(cracks >= 5, "cast tremor: at least 5 cracks (%d)" % cracks)
+				check(waves == 1, "cast tremor: one shockwave (%d)" % waves)
+			"sprout":
+				check(_cast_parts(fx, "vine").size() >= 1, "cast sprout: a vine")
+				check(_cast_parts(fx, "bloom").size() >= 1, "cast sprout: a bloom")
+			"mist":
+				var holders := _cast_parts(fx, "mist")
+				check(holders.size() == 1 and holders[0] is Node3D and holders[0].get_child_count() > 0, "cast mist: one mist holder with puffs (%d)" % holders.size())
+				if holders.size() == 1 and holders[0] is Node3D:
+					var h: Node3D = holders[0]
+					var r0 := _cast_spread(h)
+					_cast_step(1.2, 0.05)
+					t += 1.2
+					var r1 := _cast_spread(h) if is_instance_valid(h) else INF
+					check(r0 > r1, "cast mist: the puffs roll in (mean distance %.2f at 0 s, %.2f at 1.2 s)" % [r0, r1])
+			"flood":
+				_cast_water(fx, c)
+			"text":
+				var labels := _cast_parts(fx, "text").filter(func(n): return n is Label3D)
+				check(labels.size() == 1, "cast text: one Label3D tagged text (%d)" % labels.size())
+				if labels.size() == 1:
+					var l: Label3D = labels[0]
+					check(l.scale.x < 1.0, "cast text: pops in from smaller than 1 (scale %s)" % l.scale.x)
+					_cast_step(0.5, 0.05)
+					t += 0.5
+					check(is_instance_valid(l) and absf(l.scale.x - 1.0) < 0.02, "cast text: scale 1 after 0.5 s (%s)" % (l.scale.x if is_instance_valid(l) else "freed"))
+		_cast_step(2.6 - t, 0.05)
+		await process_frame
+		await process_frame
+		check(fx.get_child_count() == 0, "cast %s: nothing left 2.6 s after the play (%d children)" % [kind, fx.get_child_count()])
+
+
+## Ring: 4+ beads, each with a float delay, never later for a bead nearer `from`.
+func _cast_beads(fx: Node, from: Vector2i) -> void:
+	var beads := _cast_parts(fx, "bead")
+	check(beads.size() >= 4, "cast ring: at least 4 beads (%d)" % beads.size())
+	if beads.is_empty():
+		return
+	var timed := beads.all(func(b): return b.get_meta("delay", null) is float)
+	check(timed, "cast ring: every bead has a float delay")
+	if not timed:
+		return
+	var o := Hex.to_world(from)
+	var ok := true
+	for a in beads:
+		for b in beads:
+			var da := Vector2(a.global_position.x - o.x, a.global_position.z - o.z).length()
+			var db := Vector2(b.global_position.x - o.x, b.global_position.z - o.z).length()
+			if da < db - 1e-3 and a.get_meta("delay") > b.get_meta("delay"):
+				ok = false
+	check(ok, "cast ring: a bead nearer from never starts later than one farther")
+
+
+## Flood: water parts with float delays; the one on the target hex starts strictly first.
+func _cast_water(fx: Node, c: Vector2i) -> void:
+	var water := _cast_parts(fx, "water")
+	check(water.size() >= 2, "cast flood: water on the target and its neighbours (%d)" % water.size())
+	if water.is_empty():
+		return
+	var timed := water.all(func(w): return w.get_meta("delay", null) is float)
+	check(timed, "cast flood: every water has a float delay")
+	if not timed:
+		return
+	var o := Hex.to_world(c)
+	var mid := water.filter(func(w): return Vector2(w.global_position.x - o.x, w.global_position.z - o.z).length() < 0.3)
+	check(mid.size() == 1, "cast flood: one water on the target hex (%d)" % mid.size())
+	if mid.size() != 1:
+		return
+	var first: float = mid[0].get_meta("delay")
+	check(water.all(func(w): return w == mid[0] or w.get_meta("delay") > first), "cast flood: the target's water starts before every neighbour's")

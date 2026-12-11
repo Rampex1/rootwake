@@ -547,6 +547,7 @@ func _init() -> void:
 	_test_settler_playback_review()
 	_test_card_effects()
 	_test_card_effects_review()
+	_test_cast_plan()
 	_test_playtest()
 	_test_save()
 
@@ -3540,3 +3541,47 @@ func _sv_rejects(g: Game) -> void:
 	var junk: Variant = S.call("decode", "this is not { json")
 	check(junk is Dictionary and junk.is_empty(), "decode of junk text -> {} (got %s)" % [junk])
 	check(_sv_load(junk) == null, "from_save(decode(junk)) -> null")
+
+
+# --- Cast: Spread's ring carries `from`, the root of `before` nearest the target (ties: first sorted) ---
+
+func _test_cast_plan() -> void:
+	var E: Variant = load(CE_PATH) if ResourceLoader.exists(CE_PATH) else null
+	if E == null:
+		return  # _test_card_effects already failed on it
+
+	# nearest beats first-sorted: roots (0, 0) (1 away) and (-1, 1) (2 away, sorted first); the new root
+	# (1, 0) itself is in `after` but not `before`
+	var got := _ce_run(E, _g3_spread_map(), _spread(Vector2i(1, 0)))
+	var ring: Variant = got[0] if got.size() == 1 and got[0] is Dictionary else {}
+	check(ring.get("from") == Vector2i(0, 0), "cast: spread to (1, 0): ring from is the nearest root (0, 0) (got %s)" % [ring.get("from")])
+
+	# a tie: (-1, 0) is 1 from both roots; keys() lists (0, 0) first, sorted lists (-1, 1) first
+	var t := _g3_spread_map()
+	t.map.terrain[Vector2i(-1, 0)] = MEADOW
+	check(t.roots.keys()[0] == Vector2i(0, 0), "cast fixture: roots.keys() is not sorted")
+	got = _ce_run(E, t, _spread(Vector2i(-1, 0)))
+	ring = got[0] if got.size() == 1 and got[0] is Dictionary else {}
+	check(ring.get("from") == Vector2i(-1, 1), "cast: spread tie: ring from is the first sorted root (-1, 1) (got %s)" % [ring.get("from")])
+
+	# a target 2 away: (3, 0) needs a root within reach; (1, 0) at 2 beats (0, 0) at 3
+	var f := _g3_spread_map()
+	f.roots[Vector2i(1, 0)] = true
+	got = _ce_run(E, f, _spread(Vector2i(3, 0)))
+	ring = got[0] if got.size() == 1 and got[0] is Dictionary else {}
+	check(ring.get("from") == Vector2i(1, 0), "cast: spread 2 hexes: ring from is the root 2 away (1, 0) (got %s)" % [ring.get("from")])
+
+	# no other entry has `from`
+	var all: Array = []
+	all.append_array(_ce_run(E, _g3_spread_map(), _gather()))
+	all.append_array(_ce_run(E, _g3_spread_map(), _awaken()))
+	all.append_array(_ce_run(E, _g3_town_map(), _pw("tremor", HOME)))
+	all.append_array(_ce_run(E, _g3_over_map(), _pw("overgrow", Vector2i(1, 0))))
+	all.append_array(_ce_run(E, _g3_town_map(), _pw("mist", HOME)))
+	all.append_array(_ce_run(E, _g3_flood_map(true), _pw("flood", Vector2i(0, 0))))
+	var kinds := {}
+	for e in all:
+		if e is Dictionary:
+			kinds[e.get("kind")] = true
+			check(not e.has("from"), "cast: a %s entry has no from (%s)" % [e.get("kind"), e])
+	check(kinds.size() == 6, "cast fixture: motes, text, tremor, sprout, mist and flood entries (got %s)" % [kinds.keys()])
