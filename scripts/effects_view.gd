@@ -1,7 +1,10 @@
 extends Node3D
-## Effects for a card play: a flash of the element's light, then the card's own story (motes rising
-## from the roots, a root growing to a new hex, a shockwave with glowing cracks, vines that bloom,
-## rolling fog, water spreading hex by hex) and floating numbers.
+## Effects for a card play: a flash of the element's light, then the card's own story (fireflies
+## rising from the roots, a root creeping to a new hex, a dust wave with molten cracks, billowing dust
+## and tumbling rocks, vines that curl and bloom, fog rolling in, a flood's surge and splashes) and
+## floating numbers. Soft shapes (shaders/fx_shape), painted fog and dust (shaders/fog) and growing
+## tubes (shaders/tendril), never plain balls. What stays afterwards (Mist's fog, Flood's water) is
+## LingerView's, from the pure `linger`.
 ## View only: `plan` (pure, tested) says what a play shows; `play` draws one entry. Every part is
 ## made at once (a late one waits inside its own tween) and frees itself when that tween ends, so
 ## nothing outlives 2.5 s and a tween skip finishes them all. Parts carry meta "part" (and "delay").
@@ -9,6 +12,13 @@ extends Node3D
 const Hex = preload("res://scripts/hex.gd")
 const Rules = preload("res://scripts/rules.gd")
 const GameState = preload("res://scripts/game_state.gd")
+const Island = preload("res://scripts/island.gd")
+const Assets = preload("res://scripts/assets.gd")
+const Scatter = preload("res://scripts/scatter.gd")
+const FX_SHAPE := preload("res://shaders/fx_shape.gdshader")
+const FOG := preload("res://shaders/fog.gdshader")
+const TENDRIL := preload("res://shaders/tendril.gdshader")
+enum { GLOW, RING, LEAF, PETAL, DROP, SPARK, CRACK }  # fx_shape's shapes
 
 const GOLD := Color("ffd34d")
 const RED := Color("ff6a5a")
@@ -22,8 +32,10 @@ const FLASH := {"motes": Color("ffd36a"), "ring": Color("ffd36a"), "tremor": Col
 const AMBER := Color("ffb347")
 
 var cam: Camera3D  # shaken by Tremor (set by main; may be null)
-var _puff: GradientTexture2D
-var _balls := {}  # [color, size] -> SphereMesh (or ["crack", length] -> BoxMesh) with its material, shared
+var _meshes := {}  # [shape, size] / ["mark", shape] / ["crack", length] -> a mesh with its material, shared
+var _shape_mats := {}  # [shape, billboard] -> ShaderMaterial
+var _fog: ShaderMaterial
+static var _noise := [null, null]  # the shared seamless noise: [values, a normal map]
 var _shake: Tween
 
 
@@ -80,6 +92,50 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 	return out
 
 
+## What this turn's plays leave on the island (pure, tested): {mist: [town hex], flood: [{hex,
+## hexes}]}, both sorted. `log` is this turn's plays that have landed; Mist's fog lifts once the
+## towns have acted (`resolving` and `step` >= 1); Flood's water stays until the turn ends (the log
+## empties). A flood covers its hex and the land around it.
+static func linger(s: GameState, log: Array, step: int, resolving: bool) -> Dictionary:
+	var mist: Array = []
+	var flood: Array = []
+	for a in log:
+		if a.get("type") != "power":
+			continue
+		var c: Variant = a.get("target")
+		match a.get("id"):
+			"mist":
+				if not (resolving and step >= 1) and s.towns.any(func(t): return t.alive and t.home == c):
+					mist.append(c)  # (a town that has left has nothing to lose its way)
+			"flood":
+				var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return s.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
+				hexes.sort()
+				flood.append({"hex": c, "hexes": hexes})
+	mist.sort()
+	flood.sort_custom(func(x, y): return x.hex < y.hex)
+	return {"mist": mist, "flood": flood}
+
+
+## A shared seamless noise texture (`normal`: as a normal map, for ripples).
+static func noise(normal := false) -> NoiseTexture2D:
+	var i := 1 if normal else 0
+	if _noise[i] == null:
+		var fn := FastNoiseLite.new()
+		fn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		fn.frequency = 0.05 if normal else 0.012
+		fn.fractal_octaves = 3 if normal else 4
+		var t := NoiseTexture2D.new()
+		t.width = 256
+		t.height = 256
+		t.seamless = true
+		t.noise = fn
+		if normal:
+			t.as_normal_map = true
+			t.bump_strength = 3.0
+		_noise[i] = t
+	return _noise[i]
+
+
 static func _e(kind: String, hex: Variant, hexes: Array, text: String, color: Color) -> Dictionary:
 	return {"kind": kind, "hex": hex, "hexes": hexes, "text": text, "color": color}
 
@@ -97,52 +153,59 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 		if lit != null:
 			_flash(ground(terrain, lit, 0.8), FLASH[e.kind])
 	match e.kind:
-		"motes":  # light spirals up from every root, and each root's hex pulses
+		"motes":  # fireflies wander up from every root, and a soft ring of light spreads on each
 			for h in e.hexes:
-				var p := _burst(ground(terrain, h, 0.1), e.color, 20, 1.2, Vector3.UP, 12.0, Vector2(0.7, 1.3), 0.2, 0.035)
-				p.explosiveness = 0.25
+				var p := _burst(ground(terrain, h, 0.15), Color("ffd87a"), 28, 1.2, Vector3.UP, 30.0, Vector2(0.25, 0.7), 0.12, 0.085, GLOW, 0.0, 0.55)
 				p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-				p.emission_sphere_radius = 0.25
-				p.tangential_accel_min = 2.0
-				p.tangential_accel_max = 3.0
+				p.emission_sphere_radius = 0.35
+				p.tangential_accel_min = 0.8
+				p.tangential_accel_max = 1.6
+				p.hue_variation_min = -0.03
+				p.hue_variation_max = 0.03
+				p.color_ramp = _flicker(Color("ffd87a"))
 				p.set_meta("part", "column")
-				_ripple(ground(terrain, h, 0.06), e.color, 0.4, 1.0, 0.7).set_meta("part", "ring")
-		"ring":  # a root grows along the ground from the nearest root, then the hex wakes
+				_mark(ground(terrain, h, 0.05), Color("ffe6a0"), RING, 0.4, 1.1, 0.8).set_meta("part", "ring")
+		"ring":  # a root creeps along the ground from the nearest root, then the hex wakes
 			var grow := 0.0
 			if e.get("from") != null and e.from != e.hex:
-				grow = _root_path(terrain, e.from, e.hex, Color("ffe08a"))  # a glowing root, gold on the grass
-			_ripple(ground(terrain, e.hex, 0.08), e.color, 0.3, 1.6, 0.8, grow).set_meta("part", "ripple")
-			_burst(ground(terrain, e.hex, 0.1), Color("d8f59a"), 24, 1.0, Vector3.UP, 40.0, Vector2(0.8, 1.5), -2.0, 0.05, 0.25, grow).set_meta("part", "sprout")
-		"tremor":  # a shockwave, glowing cracks, dust and thrown rocks
+				grow = _root(terrain, e.from, e.hex)
+			_mark(ground(terrain, e.hex, 0.06), Color("d9f5a8"), RING, 0.3, 1.5, 0.8, grow).set_meta("part", "ripple")
+			var s := _burst(ground(terrain, e.hex, 0.1), Color("8fcf5a"), 22, 1.3, Vector3.UP, 50.0, Vector2(0.7, 1.4), -1.2, 0.07, LEAF, grow)
+			_tumble(s)
+			s.set_meta("part", "sprout")
+		"tremor":  # a dust wave, molten cracks, billowing dust and tumbling rocks
 			var at := ground(terrain, e.hex, 0.05)
-			_ripple(at + Vector3(0, 0.06, 0), AMBER, 0.3, 3.2, 0.5, 0.0, 0.25).set_meta("part", "shockwave")  # flat
+			_mark(at + Vector3(0, 0.04, 0), Color("d9c7a6"), RING, 0.3, 3.0, 0.55).set_meta("part", "shockwave")
 			_cracks(terrain, e.hex)
-			_burst(at, Color("efe6d4"), 56, 1.0, Vector3.UP, 70.0, Vector2(0.9, 1.8), -3.0, 0.1, 0.45).set_meta("part", "dust")
-			_burst(at, Color("4a3a2e"), 10, 1.0, Vector3.UP, 35.0, Vector2(2.0, 3.0), -9.0, 0.06, 0.2).set_meta("part", "rock")
+			_dust(terrain, e.hex)
+			_debris(terrain, e.hex)
 			if cam != null and not reduced:
 				shake(cam)
-		"sprout":  # vines spiral up, then bloom
-			var at := ground(terrain, e.hex, 0.1)
-			var v := _burst(at, Color("8fd05a"), 40, 1.3, Vector3.UP, 15.0, Vector2(0.6, 1.1), 0.3, 0.06, 0.35)
-			v.explosiveness = 0.3
-			v.tangential_accel_min = 3.0
-			v.tangential_accel_max = 4.0
-			v.set_meta("part", "vine")
-			_burst(at + Vector3(0, 0.5, 0), Color("f6a8c8"), 36, 1.2, Vector3.UP, 80.0, Vector2(1.0, 1.8), -1.5, 0.065, 0.0, 0.45).set_meta("part", "bloom")
-			_burst(at + Vector3(0, 0.5, 0), Color("fff4f8"), 18, 1.2, Vector3.UP, 80.0, Vector2(0.9, 1.6), -1.5, 0.055, 0.0, 0.5).set_meta("part", "bloom")
+		"sprout":  # vines spiral up and curl, leaves tumble, then blossoms open at the tips
+			var at := ground(terrain, e.hex, 0.02)
+			_vines(at)
+			var l := _burst(at + Vector3(0, 0.3, 0), Color("6fae45"), 26, 1.5, Vector3.UP, 70.0, Vector2(0.6, 1.3), -0.9, 0.075, LEAF, 0.15)
+			_tumble(l)
+			l.set_meta("part", "leaf")
+			for b in [[Color("f6a8c8"), 30], [Color("fff1f6"), 16]]:
+				var p := _burst(at + Vector3(0, 0.65, 0), b[0], b[1], 1.5, Vector3.UP, 85.0, Vector2(0.7, 1.5), -0.8, 0.06, PETAL, 0.55)
+				_tumble(p)
+				p.set_meta("part", "bloom")
 		"mist":
-			_fog(ground(terrain, e.hex, 0.35))
-		"flood":  # water rises on the hex, then spreads to its neighbours; splashes and foam
+			_rollin(ground(terrain, e.hex, 0.3))
+		"flood":  # a surge races out hex by hex (the lingering water rises behind it); splashes, foam
 			for h in e.hexes:  # water lies on flat land, not on slopes or the sea
 				var at := ground(terrain, h)
 				var delay := 0.12 * Hex.distance(e.hex, h)
 				if at.y > 0.02 and not _steep(terrain, at):
-					var w := _water(at, delay)
+					var w := _mark(at + Vector3(0, 0.09, 0), Color("e8f6ff"), RING, 0.2, 1.05, 0.5, delay)
+					w.set_meta("part", "water")
+					w.set_meta("delay", delay)  # 0 on the flood's own hex
 					w.set_meta("hex", h)
 				if at.y > 0.02:
-					_burst(at + Vector3(0, 0.1, 0), Color("cfeaff"), 12, 0.6, Vector3.UP, 60.0, Vector2(0.8, 1.4), -4.0, 0.035, 0.35, delay).set_meta("part", "splash")
-			_ripple(ground(terrain, e.hex, 0.1), Color("dff2ff"), 0.5, 1.8, 0.9).set_meta("part", "foam")
-			_burst(ground(terrain, e.hex, 0.1), Color("9fd0f5"), 36, 0.9, Vector3.UP, 50.0, Vector2(1.2, 2.2), -4.0, 0.05, 0.4).set_meta("part", "splash")
+					_burst(at + Vector3(0, 0.1, 0), Color("d6eeff"), 14, 0.7, Vector3.UP, 45.0, Vector2(1.0, 1.8), -5.0, 0.045, DROP, delay).set_meta("part", "splash")
+			_mark(ground(terrain, e.hex, 0.1), Color("f2faff"), RING, 0.5, 1.8, 0.9).set_meta("part", "foam")
+			_burst(ground(terrain, e.hex, 0.1), Color("cfe8f8"), 36, 0.9, Vector3.UP, 40.0, Vector2(1.4, 2.4), -5.0, 0.05, DROP).set_meta("part", "splash")
 		"text":
 			_text(ground(terrain, e.hex, 0.9), e.hex, e.text, e.color)
 
@@ -189,46 +252,83 @@ func _flash(at: Vector3, color: Color) -> void:
 	tw.tween_callback(l.queue_free)
 
 
-## Glowing beads that appear one after another along the ground from hex a to hex b, like a root
-## growing; returns how long the growth takes.
-func _root_path(terrain, a: Vector2i, b: Vector2i, color: Color) -> float:
+## A root that creeps along the ground from hex a to hex b, tapering, with sap glowing along it
+## ("bead"s, one after another as it grows), then sinks away; returns how long the growth takes.
+func _root(terrain, a: Vector2i, b: Vector2i) -> float:
 	var pa := Hex.to_world(a)
 	var pb := Hex.to_world(b)
-	var n := maxi(4, 4 * Hex.distance(a, b))
 	var side := Vector3(-(pb.z - pa.z), 0, pb.x - pa.x).normalized()
-	var grow := 0.4
-	if not _balls.has([color, 0.09]):
-		var mesh := SphereMesh.new()
-		mesh.radius = 0.09
-		mesh.height = 0.18
-		mesh.radial_segments = 6
-		mesh.rings = 3
-		mesh.material = _flat(color)
-		_balls[[color, 0.09]] = mesh
-	for i in n:
-		var t := float(i) / (n - 1)
+	var grow := 0.45
+	var pts: Array[Vector3] = []
+	var n := 6 * Hex.distance(a, b) + 4
+	for i in n + 1:
+		var t := float(i) / n
 		var p := pa.lerp(pb, t) + side * sin(t * PI * 2.0) * 0.18
-		var mi := MeshInstance3D.new()
-		mi.mesh = _balls[[color, 0.09]]
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.position = Vector3(p.x, terrain.height_at(Vector2(p.x, p.z)) + 0.1, p.z)
-		mi.scale = Vector3.ZERO
+		pts.append(Vector3(p.x, terrain.height_at(Vector2(p.x, p.z)) + 0.03, p.z))
+	var mi := MeshInstance3D.new()
+	mi.mesh = _tube(pts, 0.075, 0.02)
+	var mat := _tendril(Color("5a4330"), Color("ffcf6a"))
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("part", "root")
+	add_child(mi)
+	var tw := mi.create_tween()
+	tw.tween_property(mat, "shader_parameter/grow", 1.0, grow).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(0.9)
+	tw.tween_property(mat, "shader_parameter/fade", 0.0, 0.5)
+	tw.parallel().tween_property(mi, "position:y", -0.06, 0.5)
+	tw.tween_callback(mi.queue_free)
+	var beads := maxi(4, 4 * Hex.distance(a, b))
+	for i in beads:
+		var t := float(i) / (beads - 1)
+		var p := pa.lerp(pb, t) + side * sin(t * PI * 2.0) * 0.18
+		var q := _glow(Vector3(p.x, terrain.height_at(Vector2(p.x, p.z)) + 0.1, p.z), Color("ffe08a"), 0.32)
 		var delay := grow * t
-		mi.set_meta("part", "bead")
-		mi.set_meta("delay", delay)
-		add_child(mi)
-		var tw := mi.create_tween()
-		tw.tween_interval(delay)
-		tw.tween_property(mi, "scale", Vector3.ONE * 1.4, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(mi, "scale", Vector3.ONE, 0.1)
-		tw.tween_interval(1.0 - delay)
-		tw.tween_property(mi, "scale", Vector3.ZERO, 0.4).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		tw.tween_callback(mi.queue_free)
+		q.scale = Vector3.ZERO
+		q.set_meta("part", "bead")
+		q.set_meta("delay", delay)
+		var bt := q.create_tween()
+		bt.tween_interval(delay)
+		bt.tween_property(q, "scale", Vector3.ONE * 1.4, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		bt.tween_property(q, "scale", Vector3.ONE * 0.8, 0.2)
+		bt.tween_interval(0.9 - delay)
+		bt.tween_property(q, "scale", Vector3.ZERO, 0.4).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		bt.tween_callback(q.queue_free)
 	return grow
 
 
-## Six jagged amber cracks that race out from hex c along the ground (one short segment after
-## another, each laid on the slope between its ends), glow, and fade.
+## Four vines that spiral up from around `at`, curl at the top, hold, and fade.
+func _vines(at: Vector3) -> void:
+	for k in 4:
+		var key := ["vine", k]
+		if not _meshes.has(key):  # the same four shapes every time, built once around the origin
+			var a0 := TAU * k / 4.0 + 0.4
+			var pts: Array[Vector3] = []
+			for i in 25:  # leaning out as it climbs, a slight twist, the tip curling over
+				var t := i / 24.0
+				var a := a0 + t * 1.2 + (2.2 * (t - 0.75) if t > 0.75 else 0.0)
+				var r := 0.06 + 0.3 * t
+				var y := (0.55 + 0.08 * k) * sin(t * PI * 0.5) - (0.12 * (t - 0.8) / 0.2 if t > 0.8 else 0.0)
+				pts.append(Vector3(cos(a) * r, y, sin(a) * r))
+			_meshes[key] = _tube(pts, 0.04, 0.008)
+		var mi := MeshInstance3D.new()
+		mi.mesh = _meshes[key]
+		mi.position = at
+		var mat := _tendril(Color("4f8a34"), Color("c8f08a"), 0.25)
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.set_meta("part", "vine")
+		add_child(mi)
+		var tw := mi.create_tween()
+		tw.tween_interval(0.05 * k)
+		tw.tween_property(mat, "shader_parameter/grow", 1.0, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		tw.tween_interval(0.7)
+		tw.tween_property(mat, "shader_parameter/fade", 0.0, 0.5)
+		tw.tween_callback(mi.queue_free)
+
+
+## Six ragged cracks that race out from hex c along the ground (short segments one after another,
+## each laid on the slope between its ends): a molten amber core in a dark fissure; they cool and fade.
 func _cracks(terrain, c: Vector2i) -> void:
 	var o := Hex.to_world(c)
 	var centre := Vector2(o.x, o.z)
@@ -248,37 +348,98 @@ func _cracks(terrain, c: Vector2i) -> void:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			mi.transform = Transform3D(Basis.looking_at(b3 - a3, Vector3.UP), (a3 + b3) / 2.0)
 			mi.scale = Vector3(1, 1, 0)
+			mi.set_instance_shader_parameter("tint", Color(AMBER.lightened(0.15), 1.0))
 			mi.set_meta("part", "crack")
 			add_child(mi)
 			var tw := mi.create_tween()
 			tw.tween_interval(0.05 * seg)
 			tw.tween_property(mi, "scale:z", 1.0, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 			tw.tween_interval(0.5)
-			tw.tween_property(mi, "scale", Vector3(0, 1, 1), 0.6).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			tw.tween_method(func(v: float): mi.set_instance_shader_parameter("fade", v), 1.0, 0.0, 0.7)
 			tw.tween_callback(mi.queue_free)
 			from = to
 
 
-## A thin glowing box `length` long (shared per length).
-func _crack_mesh(length: float) -> BoxMesh:
+## A flat strip `length` long for a crack (shared per length).
+func _crack_mesh(length: float) -> PlaneMesh:
 	var key := ["crack", length]
-	if not _balls.has(key):
-		var box := BoxMesh.new()
-		box.size = Vector3(0.05, 0.02, length)
-		box.material = _flat(AMBER.lightened(0.2))
-		_balls[key] = box
-	return _balls[key]
+	if not _meshes.has(key):
+		var m := PlaneMesh.new()
+		m.size = Vector2(0.14, length)
+		m.material = _shape_mat(CRACK, false)
+		_meshes[key] = m
+	return _meshes[key]
 
 
-## A one-shot burst of small glowing balls; `delay` holds it back. Returns it, already playing (or
-## waiting), so a caller can shape it further.
+## Dust clouds that billow out from hex c along the ground, rise and thin (~1.9 s).
+func _dust(terrain, c: Vector2i) -> void:
+	var o := ground(terrain, c, 0.2)
+	for i in 9:
+		var a := TAU * i / 9.0 + 0.3 * sin(i * 1.7)
+		var q := MeshInstance3D.new()
+		q.mesh = _plain_quad(0.9)
+		q.material_override = _fog_mat()
+		q.extra_cull_margin = 1.0  # it faces the camera: its flat box understates it
+		q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		q.position = o + Vector3(cos(a), 0, sin(a)) * 0.25
+		q.scale = Vector3.ONE * 0.6
+		q.set_instance_shader_parameter("tint", Color(0.82, 0.74, 0.6, 0.9))
+		q.set_instance_shader_parameter("seed", float(i) * 2.3)
+		q.set_instance_shader_parameter("fade", 0.0)
+		q.set_meta("part", "dust")
+		add_child(q)
+		var r := 1.0 + 0.4 * ((i * 7) % 3)
+		var to := Vector3(o.x + cos(a) * r, terrain.height_at(Vector2(o.x + cos(a) * r, o.z + sin(a) * r)) + 0.35 + 0.15 * (i % 2), o.z + sin(a) * r)
+		var tw := q.create_tween().set_parallel()
+		tw.tween_property(q, "position", to, 1.6).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(q, "scale", Vector3.ONE * (1.7 + 0.3 * (i % 3)), 1.8).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_method(func(v: float): q.set_instance_shader_parameter("fade", v), 0.0, 1.0, 0.2)
+		tw.tween_method(func(v: float): q.set_instance_shader_parameter("fade", v), 1.0, 0.0, 1.2).set_delay(0.6)
+		tw.chain().tween_callback(q.queue_free)
+
+
+## Rocks thrown up from hex c that tumble along arcs, bounce once, and sink away (~1.6 s).
+func _debris(terrain, c: Vector2i) -> void:
+	var o := ground(terrain, c, 0.05)
+	var rocks: Array = Scatter.FAMILY["rock"][0]
+	for i in 7:
+		var mi := MeshInstance3D.new()
+		mi.mesh = Assets.model_mesh(rocks[i % rocks.size()])
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var s := 0.18 + 0.06 * (i % 3)
+		mi.scale = Vector3.ONE * s
+		mi.position = o
+		mi.set_meta("part", "debris")
+		add_child(mi)
+		var a := TAU * i / 7.0 + 0.5
+		var d := 0.5 + 0.12 * (i % 4)
+		var land := Vector2(o.x + cos(a) * d, o.z + sin(a) * d)
+		var end := Vector2(o.x + cos(a) * (d + 0.18), o.z + sin(a) * (d + 0.18))
+		var h1: float = terrain.height_at(land) + 0.03
+		var h2: float = terrain.height_at(end) + 0.03
+		var up := 0.55 + 0.15 * (i % 3)
+		var spin := Vector3(sin(i * 2.1), cos(i * 1.3), sin(i * 0.7 + 1.0)) * 9.0
+		var tw := mi.create_tween()
+		tw.tween_method(func(t: float):  # the throw
+			mi.position = Vector3(lerpf(o.x, land.x, t), lerpf(o.y, h1, t) + up * 4.0 * t * (1.0 - t), lerpf(o.z, land.y, t))
+			mi.rotation = spin * t, 0.0, 1.0, 0.55)
+		tw.tween_method(func(t: float):  # the bounce
+			mi.position = Vector3(lerpf(land.x, end.x, t), lerpf(h1, h2, t) + up * 0.25 * 4.0 * t * (1.0 - t), lerpf(land.y, end.y, t))
+			mi.rotation = spin * (1.0 + 0.3 * t), 0.0, 1.0, 0.25)
+		tw.tween_interval(0.35)
+		tw.tween_property(mi, "scale", Vector3.ZERO, 0.4).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw.tween_callback(mi.queue_free)
+
+
+## A one-shot burst of soft shapes (`shape`: GLOW, LEAF, PETAL, DROP, SPARK) facing the camera;
+## `delay` holds it back. Returns it, already playing (or waiting), so a caller can shape it further.
 func _burst(at: Vector3, color: Color, amount: int, life: float, dir: Vector3, spread: float,
-		speed: Vector2, gravity: float, size: float, ring := 0.0, delay := 0.0) -> CPUParticles3D:
+		speed: Vector2, gravity: float, size: float, shape := GLOW, delay := 0.0, burst := 0.85) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.one_shot = true
 	p.amount = amount
 	p.lifetime = life
-	p.explosiveness = 0.85
+	p.explosiveness = burst  # 1: all at once; less spreads the emission over (1 - burst) * life
 	p.direction = dir
 	p.spread = spread
 	p.initial_velocity_min = speed.x
@@ -286,27 +447,16 @@ func _burst(at: Vector3, color: Color, amount: int, life: float, dir: Vector3, s
 	p.gravity = Vector3(0, gravity, 0)
 	p.damping_min = 0.5
 	p.damping_max = 1.5
-	if ring > 0.0:
-		p.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
-		p.emission_ring_axis = Vector3.UP
-		p.emission_ring_radius = ring
-		p.emission_ring_inner_radius = ring * 0.6
-		p.emission_ring_height = 0.0
-	var key := [color, size]
-	if not _balls.has(key):
-		var mesh := SphereMesh.new()
-		mesh.radius = size
-		mesh.height = size * 2.0
-		mesh.radial_segments = 6
-		mesh.rings = 3
-		mesh.material = _flat(color)
-		_balls[key] = mesh
-	p.mesh = _balls[key]
+	p.scale_amount_min = 0.7
+	p.scale_amount_max = 1.3
+	p.mesh = _quad(shape, size)
 	var fade := Gradient.new()
 	fade.set_color(0, color)
-	fade.set_color(1, Color(color, 0.0))
+	fade.add_point(0.7, color)
+	fade.set_color(fade.get_point_count() - 1, Color(color, 0.0))
 	p.color_ramp = fade
 	p.position = at
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(p)
 	p.emitting = delay <= 0.0
 	var tw := p.create_tween()
@@ -314,103 +464,90 @@ func _burst(at: Vector3, color: Color, amount: int, life: float, dir: Vector3, s
 		p.set_meta("delay", delay)
 		tw.tween_interval(delay)
 		tw.tween_callback(func(): p.emitting = true)
-	tw.tween_interval(life + 0.2)
+	tw.tween_interval(life * (2.0 - burst) + 0.1)  # the last one emitted has lived its life
 	tw.tween_callback(p.queue_free)
 	return p
 
 
-## A ring that widens from `from` to `to` scale over `seconds` and fades; `delay` holds it back;
-## `flat` squashes its height.
-func _ripple(at: Vector3, color: Color, from := 0.3, to := 1.6, seconds := 0.8, delay := 0.0, flat := 1.0) -> MeshInstance3D:
+## Leaves and petals spin as they fall.
+static func _tumble(p: CPUParticles3D) -> void:
+	p.angle_min = -180.0
+	p.angle_max = 180.0
+	p.angular_velocity_min = -240.0
+	p.angular_velocity_max = 240.0
+
+
+## A firefly's colour over its life: it fades in, blinks twice, and goes out.
+static func _flicker(c: Color) -> Gradient:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.12, 0.3, 0.42, 0.6, 0.78, 1.0])
+	g.colors = PackedColorArray([Color(c, 0.0), Color(c, 1.0), Color(c, 0.35), Color(c, 1.0), Color(c, 0.5), Color(c, 0.9), Color(c, 0.0)])
+	return g
+
+
+## A soft glow facing the camera at `at`, `size` across (one MeshInstance3D, not freed here).
+func _glow(at: Vector3, color: Color, size: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var t := TorusMesh.new()
-	t.inner_radius = 0.5
-	t.outer_radius = 0.6
-	t.rings = 32
-	var mat := _flat(color)
-	t.material = mat
-	mi.mesh = t
-	mi.position = at
-	var squash := Vector3(1, flat, 1)
-	mi.scale = squash * from if delay <= 0.0 else Vector3.ZERO
+	mi.mesh = _quad(GLOW, size / 2.5)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = at
+	mi.set_instance_shader_parameter("tint", color)
+	add_child(mi)
+	return mi
+
+
+## A soft shape lying on the ground at `at` that widens from `from` to `to` (scale; 1 = 1.2 across)
+## over `seconds` and fades; `delay` holds it back.
+func _mark(at: Vector3, color: Color, shape: int, from := 0.3, to := 1.6, seconds := 0.8, delay := 0.0) -> MeshInstance3D:
+	var key := ["mark", shape]
+	if not _meshes.has(key):
+		var m := PlaneMesh.new()
+		m.size = Vector2(1.2, 1.2)
+		m.material = _shape_mat(shape, false)
+		_meshes[key] = m
+	var mi := MeshInstance3D.new()
+	mi.mesh = _meshes[key]
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = at
+	mi.scale = Vector3.ONE * from if delay <= 0.0 else Vector3.ZERO
+	mi.set_instance_shader_parameter("tint", color)
 	add_child(mi)
 	var tw := mi.create_tween()
 	if delay > 0.0:
 		mi.set_meta("delay", delay)
 		tw.tween_interval(delay)
-		tw.tween_callback(func(): mi.scale = squash * from)
-	tw.tween_property(mi, "scale", squash * to, seconds).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, seconds).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw.tween_callback(func(): mi.scale = Vector3.ONE * from)
+	tw.tween_property(mi, "scale", Vector3.ONE * to, seconds).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_method(func(v: float): mi.set_instance_shader_parameter("fade", v), 1.0, 0.0, seconds).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tw.tween_callback(mi.queue_free)
 	return mi
 
 
-## Soft fog puffs that roll in over a hex from all sides, linger, and thin out (~2.4 s).
-func _fog(at: Vector3) -> void:
-	if _puff == null:
-		_puff = GradientTexture2D.new()
-		_puff.fill = GradientTexture2D.FILL_RADIAL
-		_puff.fill_from = Vector2(0.5, 0.5)
-		_puff.fill_to = Vector2(1.0, 0.5)
-		var g := Gradient.new()
-		g.set_color(0, Color(1, 1, 1, 0.9))
-		g.set_color(1, Color(1, 1, 1, 0.0))
-		_puff.gradient = g
+## Fog that rolls in over a hex from all sides and thins as the lingering fog takes over (~2.2 s).
+func _rollin(at: Vector3) -> void:
 	var holder := Node3D.new()
 	holder.position = at
 	holder.set_meta("part", "mist")
 	add_child(holder)
 	var tw := holder.create_tween().set_parallel()
-	for i in 14:
-		var s := Sprite3D.new()
-		s.texture = _puff
-		s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		s.shaded = false
-		s.pixel_size = 0.022  # 64 px puff ≈ 1.4 units
-		s.modulate = Color(MIST, 0.0)
-		var a := TAU * i / 14.0
-		var r := 0.25 if i % 2 == 0 else 0.55
+	for i in 12:
+		var q := MeshInstance3D.new()
+		q.mesh = _plain_quad(1.3 if i % 2 == 0 else 1.0)
+		q.material_override = _fog_mat()
+		q.extra_cull_margin = 1.0
+		q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		q.set_instance_shader_parameter("tint", Color(0.9, 0.93, 0.97, 0.85))
+		q.set_instance_shader_parameter("seed", float(i) * 1.9)
+		q.set_instance_shader_parameter("fade", 0.0)
+		var a := TAU * i / 12.0
+		var r := 0.3 if i % 2 == 0 else 0.6
 		var end := Vector3(cos(a) * r, 0.08 * (i % 3), sin(a) * r)
-		s.position = Vector3(cos(a) * 1.3, 0.25, sin(a) * 1.3)  # rolls in from a wider ring
-		holder.add_child(s)
-		var drift := Vector3(cos(a + 1.3), 0.1, sin(a + 1.3)) * 0.25
-		tw.tween_property(s, "modulate:a", 0.75, 0.5).set_delay(i * 0.03)
-		tw.tween_property(s, "position", end, 1.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-		tw.tween_property(s, "position", end + drift, 1.2).set_delay(1.0).set_trans(Tween.TRANS_SINE)
-		tw.tween_property(s, "modulate:a", 0.0, 0.6).set_delay(1.8)
+		q.position = Vector3(cos(a) * 1.4, 0.25, sin(a) * 1.4)  # rolls in from a wider ring
+		holder.add_child(q)
+		tw.tween_method(func(v: float): q.set_instance_shader_parameter("fade", v), 0.0, 1.0, 0.5).set_delay(i * 0.03)
+		tw.tween_property(q, "position", end, 1.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		tw.tween_method(func(v: float): q.set_instance_shader_parameter("fade", v), 1.0, 0.0, 0.7).set_delay(1.4)
 	tw.chain().tween_callback(holder.queue_free)
-
-
-## A hexagon of water on one hex that rises (after `delay`), holds and drains.
-func _water(at: Vector3, delay := 0.0) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var disc := CylinderMesh.new()  # 6 segments with a corner on +Z: a pointy-top hex
-	disc.top_radius = Hex.SIZE * 0.97
-	disc.bottom_radius = Hex.SIZE * 0.97
-	disc.height = 0.04
-	disc.radial_segments = 6
-	disc.rings = 1
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.3, 0.55, 0.8, 0.6)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.roughness = 0.1
-	mat.metallic_specular = 0.8
-	disc.material = mat
-	mi.mesh = disc
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.position = at - Vector3(0, 0.1, 0)
-	mi.set_meta("part", "water")
-	mi.set_meta("delay", delay)
-	add_child(mi)
-	var tw := mi.create_tween()
-	tw.tween_interval(delay)
-	tw.tween_property(mi, "position:y", at.y + 0.14, 0.45).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.tween_interval(0.35)
-	tw.tween_property(mi, "position:y", at.y - 0.1, 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.55)
-	tw.tween_callback(mi.queue_free)
-	return mi
 
 
 ## A word or number that floats up and fades; stacked under earlier ones on the same hex.
@@ -449,10 +586,83 @@ static func _steep(terrain, at: Vector3) -> bool:
 	return false
 
 
-static func _flat(color: Color) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.albedo_color = color
-	m.vertex_color_use_as_albedo = true  # the particles' colour ramp
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+## A quad of fx_shape `shape` facing the camera, sized for a particle of `size` (shared).
+func _quad(shape: int, size: float) -> QuadMesh:
+	var key := [shape, size]
+	if not _meshes.has(key):
+		var m := QuadMesh.new()
+		m.size = Vector2.ONE * size * (2.5 if shape == GLOW else 2.0)
+		m.material = _shape_mat(shape, true)
+		_meshes[key] = m
+	return _meshes[key]
+
+
+func _shape_mat(shape: int, billboard: bool) -> ShaderMaterial:
+	var key := [shape, billboard]
+	if not _shape_mats.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = FX_SHAPE
+		m.set_shader_parameter("shape", shape)
+		m.set_shader_parameter("billboard", billboard)
+		_shape_mats[key] = m
+	return _shape_mats[key]
+
+
+## The painted fog (and dust) material: billboards of drifting wisps (shared; tint per instance).
+func _fog_mat() -> ShaderMaterial:
+	if _fog == null:
+		_fog = ShaderMaterial.new()
+		_fog.shader = FOG
+		_fog.set_shader_parameter("noise", noise())
+	return _fog
+
+
+## A plain quad `size` across (shared): the fog's and dust's billboards.
+func _plain_quad(size: float) -> QuadMesh:
+	var key := ["quad", size]
+	if not _meshes.has(key):
+		var m := QuadMesh.new()
+		m.size = Vector2.ONE * size
+		_meshes[key] = m
+	return _meshes[key]
+
+
+## A growing tube's material (one per tube: each grows on its own).
+func _tendril(skin: Color, vein: Color, glow := 0.6) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = TENDRIL
+	m.set_shader_parameter("skin", skin)
+	m.set_shader_parameter("vein", vein)
+	m.set_shader_parameter("glow", glow)
+	m.set_shader_parameter("grow", 0.0)
+	m.set_shader_parameter("fade", 1.0)
+	m.set_shader_parameter("noise", noise())
 	return m
+
+
+## A tube through `pts`, tapering from radius r0 to r1: 6 sides, UV.x 0 at the base to 1 at the tip.
+static func _tube(pts: Array[Vector3], r0: float, r1: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := pts.size()
+	var sides := 6
+	for i in n:
+		var t := float(i) / (n - 1)
+		var along := (pts[mini(i + 1, n - 1)] - pts[maxi(i - 1, 0)]).normalized()
+		var ref := Vector3.UP if absf(along.y) < 0.9 else Vector3.RIGHT
+		var u := along.cross(ref).normalized()
+		var v := along.cross(u).normalized()
+		var r := lerpf(r0, r1, t)
+		for k in sides + 1:
+			var a := TAU * k / sides
+			var out := u * cos(a) + v * sin(a)
+			st.set_normal(out)
+			st.set_uv(Vector2(t, float(k) / sides))
+			st.add_vertex(pts[i] + out * r)
+	for i in n - 1:
+		for k in sides:
+			var a := i * (sides + 1) + k
+			var b := a + sides + 1
+			for j in [a, b, a + 1, a + 1, b, b + 1]:
+				st.add_index(j)
+	return st.commit()

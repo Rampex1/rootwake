@@ -20,6 +20,7 @@ const Hex = preload("res://scripts/hex.gd")
 const MarkerView = preload("res://scripts/marker_view.gd")
 const Hud = preload("res://scripts/hud.gd")
 const EffectsView = preload("res://scripts/effects_view.gd")
+const LingerView = preload("res://scripts/linger_view.gd")
 const Sound = preload("res://scripts/sound.gd")
 const Menu = preload("res://scripts/menu.gd")
 const SANDBOX_HELP := "WASD / right-drag: pan    Wheel / pinch: zoom    Q / E: rotate    Click: select    G: grid    R: new island    N: new game    P: playtest    M: mute"
@@ -40,6 +41,7 @@ var game: Game  # null in the sandbox
 var markers := MarkerView.new()
 var hud := Hud.new()
 var effects := EffectsView.new()
+var linger := LingerView.new()  # Mist's fog and Flood's water, for as long as they last
 var sound := Sound.new()
 var menu := Menu.new()
 ## The autosave file; off ("") in headless runs, so tests never touch a real save (they set it).
@@ -70,6 +72,7 @@ func _ready() -> void:
 	add_child(markers)
 	add_child(hud)
 	add_child(effects)
+	add_child(linger)
 	effects.cam = cam
 	hud.played.connect(_card)
 	hud.end_turn.connect(_end_turn)
@@ -151,6 +154,7 @@ func _ready() -> void:
 func _generate(seed: int) -> void:
 	_flush_landings()
 	effects.clear()
+	linger.clear()
 	var t0 := Time.get_ticks_usec()
 	_seed = seed
 	game = null
@@ -185,6 +189,7 @@ func _start_game(seed: int, playtest := false) -> void:
 func _begin(g: Game) -> void:
 	_flush_landings()
 	effects.clear()
+	linger.clear()
 	menu.hide_all()
 	var t0 := Time.get_ticks_usec()
 	game = g
@@ -223,7 +228,7 @@ func _play(action: Dictionary) -> void:
 		var c: Variant = action.get("target")
 		var to := hud.energy_point() if c == null else cam.unproject_position(EffectsView.ground(board.terrain, c))
 		var secs := Hud.FLY_SECONDS / (2.0 if _speed == 1 else 1.0)  # 2x: a quicker cast
-		var l := {"changed": changed, "card": hud.fly(action.get("option", action.get("id", "")), to, secs)}
+		var l := {"changed": changed, "at": game.log.size() - 1, "card": hud.fly(action.get("option", action.get("id", "")), to, secs)}
 		var tw := create_tween()
 		tw.tween_interval(secs)
 		tw.tween_callback(func():
@@ -251,6 +256,7 @@ func _land(changed: Array, moved: Array, fx: Array, action: Dictionary) -> void:
 			cues.append(n)
 	for n in cues:
 		sound.cue(n)
+	_linger()
 	if action.get("id") == "tremor" and animate and not action.target in moved:  # a replaced village grows instead
 		board.improvement_view.jolt(action.target)
 
@@ -348,6 +354,8 @@ func _skip_playback() -> void:
 func _settings(speed: int, reduced: bool) -> void:
 	_speed = speed
 	_reduced = reduced
+	if game != null:
+		_linger()  # Reduced motion holds the fog and water still
 	if game != null and game.resolving:  # applies to the turn playing now
 		Engine.time_scale = 2.0 if speed == 1 else 1.0
 		if speed == Hud.SPEEDS.size() - 1:
@@ -472,6 +480,7 @@ func _process(dt: float) -> void:
 func _after() -> void:
 	for c in game.changed:
 		board.refresh(c)
+	_linger()
 	if game.resolving:  # mid playback: intents are stale and there is no preview yet
 		markers.show_state(game.state, null, board.terrain, false)
 		hud.set_armed("")
@@ -485,6 +494,17 @@ func _after() -> void:
 	hud.show_game(game)
 	_update_info()
 	_autosave()
+
+
+## What this turn's landed plays leave on the island: Mist's fog until the towns act, Flood's water
+## until the turn ends (a card still in flight hasn't landed yet).
+func _linger() -> void:
+	var flying := _landings.map(func(l): return l.at)  # cards land out of order when the speed changes
+	var landed: Array = []
+	for i in game.log.size():
+		if not i in flying:
+			landed.append(game.log[i])
+	linger.present(EffectsView.linger(game.state, landed, game.step, game.resolving), board.terrain, _reduced)
 
 
 func _perf(budget_ms: float) -> void:
