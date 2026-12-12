@@ -3,8 +3,8 @@ extends Node3D
 ## rising from the roots, a root creeping to a new hex, a dust wave with molten cracks, billowing dust
 ## and tumbling rocks, vines that curl and bloom, fog rolling in, a flood's surge and splashes) and
 ## floating numbers. Soft shapes (shaders/fx_shape), painted fog and dust (shaders/fog) and growing
-## tubes (shaders/tendril), never plain balls. What stays afterwards (Mist's fog, Flood's water) is
-## LingerView's, from the pure `linger`.
+## tubes (shaders/tendril), never plain balls. What stays afterwards (Mist's fog, Flood's water,
+## Tremor's cracks and rubble, Overgrow's vines) is LingerView's, from the pure `linger`.
 ## View only: `plan` (pure, tested) says what a play shows; `play` draws one entry. Every part is
 ## made at once (a late one waits inside its own tween) and frees itself when that tween ends, so
 ## nothing outlives 2.5 s and a tween skip finishes them all. Parts carry meta "part" (and "delay").
@@ -36,6 +36,7 @@ var _meshes := {}  # [shape, size] / ["mark", shape] / ["crack", length] -> a me
 var _shape_mats := {}  # [shape, billboard] -> ShaderMaterial
 var _fog: ShaderMaterial
 static var _noise := [null, null]  # the shared seamless noise: [values, a normal map]
+static var _vine_meshes: Array[ArrayMesh] = []  # the four vine shapes
 var _shake: Tween
 
 
@@ -93,12 +94,13 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 
 
 ## What this turn's plays leave on the island (pure, tested): {mist: [town hex], flood: [{hex,
-## hexes}]}, both sorted. `log` is this turn's plays that have landed; Mist's fog lifts once the
-## towns have acted (`resolving` and `step` >= 1); Flood's water stays until the turn ends (the log
-## empties). A flood covers its hex and the land around it.
+## hexes}], tremor: [hex], overgrow: [hex]}, all sorted. `log` is this turn's plays that have landed;
+## Mist's fog lifts once the towns have acted (`resolving` and `step` >= 1); the rest stays until the
+## turn ends (the log empties). A flood covers its hex and the land around it.
 static func linger(s: GameState, log: Array, step: int, resolving: bool) -> Dictionary:
 	var mist: Array = []
 	var flood: Array = []
+	var marks := {"tremor": [], "overgrow": []}  # cracked ground and rubble; vines in bloom
 	for a in log:
 		if a.get("type") != "power":
 			continue
@@ -111,9 +113,14 @@ static func linger(s: GameState, log: Array, step: int, resolving: bool) -> Dict
 				var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return s.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
 				hexes.sort()
 				flood.append({"hex": c, "hexes": hexes})
+			"tremor", "overgrow":
+				if not c in marks[a.id]:
+					marks[a.id].append(c)
 	mist.sort()
 	flood.sort_custom(func(x, y): return x.hex < y.hex)
-	return {"mist": mist, "flood": flood}
+	marks.tremor.sort()
+	marks.overgrow.sort()
+	return {"mist": mist, "flood": flood, "tremor": marks.tremor, "overgrow": marks.overgrow}
 
 
 ## A shared seamless noise texture (`normal`: as a normal map, for ripples).
@@ -297,22 +304,12 @@ func _root(terrain, a: Vector2i, b: Vector2i) -> float:
 	return grow
 
 
-## Four vines that spiral up from around `at`, curl at the top, hold, and fade.
+## Four vines that spiral up from around `at`, curl at the top, hold, and fade (the lingering vines,
+## the same shapes, take over as they go).
 func _vines(at: Vector3) -> void:
 	for k in 4:
-		var key := ["vine", k]
-		if not _meshes.has(key):  # the same four shapes every time, built once around the origin
-			var a0 := TAU * k / 4.0 + 0.4
-			var pts: Array[Vector3] = []
-			for i in 25:  # leaning out as it climbs, a slight twist, the tip curling over
-				var t := i / 24.0
-				var a := a0 + t * 1.2 + (2.2 * (t - 0.75) if t > 0.75 else 0.0)
-				var r := 0.06 + 0.3 * t
-				var y := (0.55 + 0.08 * k) * sin(t * PI * 0.5) - (0.12 * (t - 0.8) / 0.2 if t > 0.8 else 0.0)
-				pts.append(Vector3(cos(a) * r, y, sin(a) * r))
-			_meshes[key] = _tube(pts, 0.04, 0.008)
 		var mi := MeshInstance3D.new()
-		mi.mesh = _meshes[key]
+		mi.mesh = vine_mesh(k)
 		mi.position = at
 		var mat := _tendril(Color("4f8a34"), Color("c8f08a"), 0.25)
 		mi.material_override = mat
@@ -327,9 +324,31 @@ func _vines(at: Vector3) -> void:
 		tw.tween_callback(mi.queue_free)
 
 
-## Six ragged cracks that race out from hex c along the ground (short segments one after another,
-## each laid on the slope between its ends): a molten amber core in a dark fissure; they cool and fade.
-func _cracks(terrain, c: Vector2i) -> void:
+## Vine k's path around the origin: leaning out as it climbs, a slight twist, the tip curling over.
+static func vine_points(k: int) -> Array[Vector3]:
+	var a0 := TAU * k / 4.0 + 0.4
+	var pts: Array[Vector3] = []
+	for i in 25:
+		var t := i / 24.0
+		var a := a0 + t * 1.2 + (2.2 * (t - 0.75) if t > 0.75 else 0.0)
+		var r := 0.06 + 0.3 * t
+		var y := (0.55 + 0.08 * k) * sin(t * PI * 0.5) - (0.12 * (t - 0.8) / 0.2 if t > 0.8 else 0.0)
+		pts.append(Vector3(cos(a) * r, y, sin(a) * r))
+	return pts
+
+
+## Vine k's tube (built once, shared with the lingering vines).
+static func vine_mesh(k: int) -> ArrayMesh:
+	if _vine_meshes.is_empty():
+		for i in 4:
+			_vine_meshes.append(_tube(vine_points(i), 0.04, 0.008))
+	return _vine_meshes[k]
+
+
+## The segments of Tremor's cracks from hex c: [{transform, length, seg}], each laid on the slope
+## between its ends (the effect's molten cracks and the lingering cooled ones are the same).
+static func crack_segments(terrain, c: Vector2i) -> Array:
+	var out: Array = []
 	var o := Hex.to_world(c)
 	var centre := Vector2(o.x, o.z)
 	for k in 6:
@@ -343,21 +362,44 @@ func _cracks(terrain, c: Vector2i) -> void:
 			var p1 := centre + to
 			var a3 := Vector3(p0.x, terrain.height_at(p0) + 0.03, p0.y)
 			var b3 := Vector3(p1.x, terrain.height_at(p1) + 0.03, p1.y)
-			var mi := MeshInstance3D.new()
-			mi.mesh = _crack_mesh(length)
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			mi.transform = Transform3D(Basis.looking_at(b3 - a3, Vector3.UP), (a3 + b3) / 2.0)
-			mi.scale = Vector3(1, 1, 0)
-			mi.set_instance_shader_parameter("tint", Color(AMBER.lightened(0.15), 1.0))
-			mi.set_meta("part", "crack")
-			add_child(mi)
-			var tw := mi.create_tween()
-			tw.tween_interval(0.05 * seg)
-			tw.tween_property(mi, "scale:z", 1.0, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-			tw.tween_interval(0.5)
-			tw.tween_method(func(v: float): mi.set_instance_shader_parameter("fade", v), 1.0, 0.0, 0.7)
-			tw.tween_callback(mi.queue_free)
+			out.append({"transform": Transform3D(Basis.looking_at(b3 - a3, Vector3.UP), (a3 + b3) / 2.0), "length": length, "seg": seg})
 			from = to
+	return out
+
+
+## Rock i of Tremor's debris from hex c: {mesh, size, from, land, end, up, spin} (where it's thrown
+## from, lands, comes to rest; how high; its spin). The lingering rubble rests at `end`.
+static func rock(terrain, c: Vector2i, i: int) -> Dictionary:
+	var o := ground(terrain, c, 0.05)
+	var rocks: Array = Scatter.FAMILY["rock"][0]
+	var a := TAU * i / 7.0 + 0.5
+	var d := 0.5 + 0.12 * (i % 4)
+	var land := Vector2(o.x + cos(a) * d, o.z + sin(a) * d)
+	var end := Vector2(o.x + cos(a) * (d + 0.18), o.z + sin(a) * (d + 0.18))
+	return {"mesh": Assets.model_mesh(rocks[i % rocks.size()]), "size": 0.18 + 0.06 * (i % 3), "from": o,
+		"land": Vector3(land.x, terrain.height_at(land) + 0.03, land.y),
+		"end": Vector3(end.x, terrain.height_at(end) + 0.03, end.y),
+		"up": 0.55 + 0.15 * (i % 3), "spin": Vector3(sin(i * 2.1), cos(i * 1.3), sin(i * 0.7 + 1.0)) * 9.0}
+
+
+## Six ragged cracks that race out from hex c along the ground (short segments one after another,
+## each laid on the slope between its ends): a molten amber core in a dark fissure; they cool and fade.
+func _cracks(terrain, c: Vector2i) -> void:
+	for cs in crack_segments(terrain, c):
+		var mi := MeshInstance3D.new()
+		mi.mesh = _crack_mesh(cs.length)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.transform = cs.transform
+		mi.scale = Vector3(1, 1, 0)
+		mi.set_instance_shader_parameter("tint", Color(AMBER.lightened(0.15), 1.0))
+		mi.set_meta("part", "crack")
+		add_child(mi)
+		var tw := mi.create_tween()
+		tw.tween_interval(0.05 * cs.seg)
+		tw.tween_property(mi, "scale:z", 1.0, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_interval(0.5)
+		tw.tween_method(func(v: float): mi.set_instance_shader_parameter("fade", v), 1.0, 0.0, 0.7)
+		tw.tween_callback(mi.queue_free)
 
 
 ## A flat strip `length` long for a crack (shared per length).
@@ -400,31 +442,26 @@ func _dust(terrain, c: Vector2i) -> void:
 
 ## Rocks thrown up from hex c that tumble along arcs, bounce once, and sink away (~1.6 s).
 func _debris(terrain, c: Vector2i) -> void:
-	var o := ground(terrain, c, 0.05)
-	var rocks: Array = Scatter.FAMILY["rock"][0]
 	for i in 7:
+		var r := rock(terrain, c, i)
 		var mi := MeshInstance3D.new()
-		mi.mesh = Assets.model_mesh(rocks[i % rocks.size()])
+		mi.mesh = r.mesh
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var s := 0.18 + 0.06 * (i % 3)
-		mi.scale = Vector3.ONE * s
-		mi.position = o
+		mi.scale = Vector3.ONE * r.size
+		mi.position = r.from
 		mi.set_meta("part", "debris")
 		add_child(mi)
-		var a := TAU * i / 7.0 + 0.5
-		var d := 0.5 + 0.12 * (i % 4)
-		var land := Vector2(o.x + cos(a) * d, o.z + sin(a) * d)
-		var end := Vector2(o.x + cos(a) * (d + 0.18), o.z + sin(a) * (d + 0.18))
-		var h1: float = terrain.height_at(land) + 0.03
-		var h2: float = terrain.height_at(end) + 0.03
-		var up := 0.55 + 0.15 * (i % 3)
-		var spin := Vector3(sin(i * 2.1), cos(i * 1.3), sin(i * 0.7 + 1.0)) * 9.0
+		var o: Vector3 = r.from
+		var land: Vector3 = r.land
+		var end: Vector3 = r.end
+		var up: float = r.up
+		var spin: Vector3 = r.spin
 		var tw := mi.create_tween()
 		tw.tween_method(func(t: float):  # the throw
-			mi.position = Vector3(lerpf(o.x, land.x, t), lerpf(o.y, h1, t) + up * 4.0 * t * (1.0 - t), lerpf(o.z, land.y, t))
+			mi.position = o.lerp(land, t) + Vector3.UP * up * 4.0 * t * (1.0 - t)
 			mi.rotation = spin * t, 0.0, 1.0, 0.55)
 		tw.tween_method(func(t: float):  # the bounce
-			mi.position = Vector3(lerpf(land.x, end.x, t), lerpf(h1, h2, t) + up * 0.25 * 4.0 * t * (1.0 - t), lerpf(land.y, end.y, t))
+			mi.position = land.lerp(end, t) + Vector3.UP * up * 0.25 * 4.0 * t * (1.0 - t)
 			mi.rotation = spin * (1.0 + 0.3 * t), 0.0, 1.0, 0.25)
 		tw.tween_interval(0.35)
 		tw.tween_property(mi, "scale", Vector3.ZERO, 0.4).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
