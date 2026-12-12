@@ -57,7 +57,7 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			"awaken":
 				out.append(_e("motes", null, roots, "", GOLD))
 				out.append(_e("text", first, [], "+%d energy" % Rules.AWAKEN_ENERGY, GOLD))
-				out.append(_e("text", first, [], "%s awakens" % before.draft[0].capitalize(), GOLD))
+				out.append(_e("text", first, [], "%s awakens" % str(action.pick).capitalize(), GOLD))
 			"spread":
 				var e := _e("ring", c, [], "", GREEN)
 				var near: Variant = null  # the root it grows from: the nearest before the play

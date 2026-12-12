@@ -8,7 +8,7 @@ const Hex = preload("res://scripts/hex.gd")
 const MapData = preload("res://scripts/map_data.gd")
 const Game = preload("res://scripts/game.gd")  # self, for from_save
 
-const SAVE_VERSION := 1
+const SAVE_VERSION := 2
 
 var state: GameState
 var snapshot: GameState  # the state at the start of this turn
@@ -27,13 +27,13 @@ var _turn_before: Dictionary  # the look when begin_end_turn started
 const BUSY := "the settlers are still moving"
 
 
-func start(seed: int) -> void:
+func start(seed: int, spirit := "moss") -> void:
 	resolving = false
 	step = 0
 	playtest = false
 	past = []
 	playtest_focus = Vector2i.ZERO
-	state = Rules.new_game(seed)
+	state = Rules.new_game(seed, spirit)
 	snapshot = state.clone()
 	log.clear()
 	_preview = null
@@ -47,18 +47,20 @@ const PLAYTEST_TRIES := 50
 
 
 ## Playtest: a mid-game position on `seed` (or the next seed that works) where every power can be
-## tried at once: 4 turns played (Awaken, Awaken, Gather, Gather), a root next to each live town,
-## 99 energy. Kept only if every live town has a root in range, Spread and every power have a
+## tried at once: 4 turns played (Awaken, Awaken, Gather, Gather; each Awaken takes
+## the first offer), then every power owned, a root next to each live town, 99 energy. Kept only if every live town has a root in range, Spread and every power have a
 ## target (after Gather) and a Flood target touches a town's farm or camp; otherwise the last try is
 ## kept as it is (ponytail: unreached in seeds 0-59, at most 5 skipped of PLAYTEST_TRIES).
 func start_playtest(seed: int) -> void:
 	for sd in range(seed, seed + PLAYTEST_TRIES):
 		start(sd)
 		for i in PLAYTEST_TURNS:
-			act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			var o := Rules.offer(state)
+			act({"type": "growth", "option": "awaken", "pick": o[0]} if i < 2 and not o.is_empty() else {"type": "growth", "option": "gather"})
 			end_turn()
 		if state.phase == GameState.Phase.OVER:
 			continue
+		state.powers.assign(Rules.POWERS.keys())  # debug: every power, never saved
 		for t in state.towns:
 			if t.alive:
 				var c: Variant = _free_soil_near(t.home)
@@ -218,6 +220,15 @@ func preview() -> GameState:
 	return _preview
 
 
+## Debug: own power `id` now (if not yet), kept by undo like add_energy.
+func grant(id: String) -> void:
+	if resolving or not Rules.POWERS.has(id) or id in state.powers:
+		return
+	state.powers.append(id)
+	snapshot.powers.append(id)
+	_preview = null
+
+
 ## Debug: n more energy now, kept by undo (the turn-start snapshot gets it too).
 func add_energy(n: int) -> void:
 	if resolving:
@@ -278,16 +289,16 @@ func _refresh_set(moved: Array[Vector2i]) -> Array[Vector2i]:
 
 func to_save() -> Dictionary:
 	var record: Array = (past + log).duplicate(true)
-	return {"version": SAVE_VERSION, "seed": state.seed, "record": record, "turn": state.turn, "digest": state.digest()}
+	return {"version": SAVE_VERSION, "spirit": state.spirit, "seed": state.seed, "record": record, "turn": state.turn, "digest": state.digest()}
 
 
 ## The game a save describes, or null if it is malformed, has a refused move, or ends in a
 ## different state (a save from an older version of the rules).
 static func from_save(d: Dictionary) -> Game:
-	if d.get("version") != SAVE_VERSION or not d.get("seed") is int or not d.get("record") is Array or not d.get("digest") is int:
+	if d.get("version") != SAVE_VERSION or not Rules.SPIRITS.has(d.get("spirit")) or not d.get("seed") is int or not d.get("record") is Array or not d.get("digest") is int:
 		return null
 	var g := Game.new()
-	g.start(d.seed)
+	g.start(d.seed, d.spirit)
 	for a in d.record:
 		if not a is Dictionary:
 			return null
@@ -321,7 +332,7 @@ static func decode(text: String) -> Dictionary:
 	if j.parse(text) != OK or not j.data is Dictionary:
 		return {}
 	var d: Dictionary = j.data
-	if not d.get("record") is Array or not d.get("digest") is String:
+	if not d.get("record") is Array or not d.get("digest") is String or not d.get("spirit") is String:
 		return {}
 	for k in ["version", "seed", "turn"]:
 		if not (d.get(k) is float or d.get(k) is int):

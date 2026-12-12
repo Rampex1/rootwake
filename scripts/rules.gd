@@ -13,8 +13,8 @@ const RADIUS := 9  # same island size as main.gd
 const LAST_TURN := 12
 const SETTLER_STEPS := 7  # see settle()
 const START_ENERGY := 2
-const START_POWERS: Array[String] = ["tremor", "overgrow"]
-const DRAFT: Array[String] = ["mist", "flood"]
+const SPIRITS := {"moss": {"start": ["tremor", "overgrow"]}}  # each spirit's starting powers
+const OFFER := 3  # Awaken offers this many powers you don't own
 const WAVES := [[1, 1], [3, 1], [5, 1], [8, 1]]  # [turn, towns]; each lands at the end of its turn
 const LANDING_SPACING := 3  # hexes between a landing and any town or same-wave landing
 const MAX_RESOLVE := 5
@@ -30,22 +30,25 @@ const RANGE := 2  # a power's target is within this many hexes of a root
 const SPREAD_REACH := 2  # a new root is within this many hexes of a root
 const REUSE_COST := 1  # each extra use of a power in a turn costs this much more
 const SCAR_LOSE_PER := 5  # lose when SCAR_LOSE_PER * scars >= land (5 = 20%)
-const POWERS := {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost": 1}, "flood": {"cost": 3}}
+const POWERS := {"tremor": {"cost": 1, "reach": RANGE}, "overgrow": {"cost": 2, "reach": RANGE},
+	"mist": {"cost": 1, "reach": RANGE}, "flood": {"cost": 3, "reach": RANGE}}  # every power; reach: hexes from a root
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
 const OVERGROW_DAMAGE := 1
 const NEED_TARGET := "target a hex on the map"  # legal's first refusal that depends on the target (hud.gd relies on it)
+const NEED_PICK := "choose a power to awaken"  # Awaken without a pick (hud.gd relies on it)
 
 
-static func new_game(seed: int) -> GameState:
+static func new_game(seed: int, spirit := "moss") -> GameState:
 	for w in WAVES:
 		assert(w[0] < LAST_TURN, "wave on turn %d can't land before the game ends" % w[0])
 	var s := GameState.new()
 	s.seed = seed
 	s.map = MapData.generate(seed, RADIUS, false)
 	s.energy = START_ENERGY
-	s.powers = START_POWERS.duplicate()
-	s.draft = DRAFT.duplicate()
+	assert(SPIRITS.has(spirit), "unknown spirit %s" % spirit)
+	s.spirit = spirit
+	s.powers.assign(SPIRITS[spirit].start)
 	for c in _start_roots(s.map):
 		s.roots[c] = true
 	roll_landings(s)
@@ -57,6 +60,23 @@ static func rng(seed: int, turn: int, purpose: String, id: int) -> RandomNumberG
 	var r := RandomNumberGenerator.new()
 	r.seed = hash([seed, turn, purpose, id])
 	return r
+
+
+## The powers Awaken offers now: up to OFFER of those not owned, fixed by (seed, turn, powers owned),
+## so undo and reloading show the same ones.
+static func offer(s: GameState) -> Array[String]:
+	var pool: Array[String] = []
+	for id in POWERS:
+		if not id in s.powers:
+			pool.append(id)
+	pool.sort()
+	var r := rng(s.seed, s.turn, "awaken", s.powers.size())
+	for i in range(pool.size() - 1, 0, -1):  # Fisher-Yates; never Array.shuffle (global RNG)
+		var j := r.randi_range(0, i)
+		var t := pool[i]
+		pool[i] = pool[j]
+		pool[j] = t
+	return pool.slice(0, OFFER)
 
 
 static func is_soil(m: MapData, c: Vector2i) -> bool:
@@ -357,7 +377,12 @@ static func legal(s: GameState, a: Dictionary) -> String:
 			"gather":
 				return ""
 			"awaken":
-				return "" if not s.draft.is_empty() else "no powers left to awaken"
+				var o := offer(s)
+				if o.is_empty():
+					return "no powers left to awaken"
+				if a.get("pick") == null:
+					return NEED_PICK
+				return "" if a.pick is String and a.pick in o else "not on offer"
 			"spread":
 				if not c is Vector2i or not is_soil(m, c) or m.surface[c] != MapData.Surface.NATURAL or m.improvements.has(c):
 					return "roots grow only in untouched forest, meadow or hills"
@@ -378,8 +403,9 @@ static func legal(s: GameState, a: Dictionary) -> String:
 		return "not enough energy"
 	if not c is Vector2i or not m.terrain.has(c):
 		return NEED_TARGET
-	if not s.roots.keys().any(func(r): return Hex.distance(r, c) <= RANGE):
-		return "out of range: target a hex within %d of a root" % RANGE
+	var reach: int = POWERS.get(id, {}).get("reach", RANGE)
+	if not s.roots.keys().any(func(r): return Hex.distance(r, c) <= reach):
+		return "out of range: target a hex within %d of a root" % reach
 	match id:
 		"tremor":
 			return "" if _town_at(s, c) != null else "tremor targets a town"
@@ -417,7 +443,7 @@ static func apply(s: GameState, a: Dictionary) -> void:
 			"gather":
 				s.energy += GATHER_ENERGY
 			"awaken":
-				s.powers.append(s.draft.pop_front())
+				s.powers.append(a.pick)
 				s.energy += AWAKEN_ENERGY
 			"spread":
 				s.roots[c] = true
@@ -457,6 +483,8 @@ static func apply(s: GameState, a: Dictionary) -> void:
 
 ## Town t loses n resolve and is hit; at 0 it leaves.
 static func damage(s: GameState, t: Dictionary, n: int) -> void:
+	if not t.alive:
+		return  # already gone: a town leaves once
 	t.resolve = maxi(0, t.resolve - n)
 	t.hit = true
 	s.events.append("town %d resolve %d" % [t.id, t.resolve])

@@ -239,7 +239,7 @@ static func _greedy_powers(s: GameState) -> Array:
 			var c := s.clone()
 			Rules.apply(c, a)
 			var sc := score(c)
-			if sc == now:
+			if sc + 0.5 * (s.energy - c.energy) == now:  # nothing visible but the energy spent
 				sc = score(_preview(c))
 			if sc > best_score:
 				best = a

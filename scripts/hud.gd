@@ -264,33 +264,36 @@ func _init() -> void:
 ## What card `id` says and whether it can be played now (and if not, why). Pure.
 static func card(s: GameState, id: String) -> Dictionary:
 	var c := {"title": id.capitalize(), "cost": -1, "flavor": FLAVOR[id], "usable": false, "reason": ""}
-	var reach := "%d of a root" % Rules.RANGE
+	var reach := "%d of a root" % Rules.POWERS.get(id, {}).get("reach", Rules.RANGE)
 	match id:
 		"gather":
 			c.type = "GROWTH"
 			c.text = "Gain [b]%d energy[/b]." % Rules.GATHER_ENERGY
 		"awaken":
 			c.type = "GROWTH"
-			var next: String = s.draft[0].capitalize() if not s.draft.is_empty() else "none left"
-			c.text = "Learn your next power: [b]%s[/b]. Gain [b]%d energy[/b]." % [next, Rules.AWAKEN_ENERGY]
+			var names := Rules.offer(s).map(func(p): return "[b]%s[/b]" % p.capitalize())
+			var next: String = " or ".join(names) if not names.is_empty() else "[b]none left[/b]"
+			c.text = "Learn a power: %s. Gain [b]%d energy[/b]." % [next, Rules.AWAKEN_ENERGY]
 		"spread":
 			c.type = "GROWTH · REACH %d" % Rules.SPREAD_REACH
 			c.text = "Grow a root in untouched forest, meadow or hills within [b]%d[/b] of a root." % Rules.SPREAD_REACH
 		"tremor":
-			c.type = "POWER · A TOWN · RANGE %d" % Rules.RANGE
+			c.type = "POWER · A TOWN · RANGE %d" % Rules.POWERS[id].reach
 			c.text = "The town loses [b]%d resolve[/b]. At 0 it leaves; its land falls to ruin." % Rules.TREMOR_DAMAGE
 		"overgrow":
-			c.type = "POWER · WORKED LAND · RANGE %d" % Rules.RANGE
+			c.type = "POWER · WORKED LAND · RANGE %d" % Rules.POWERS[id].reach
 			c.text = "Cleared, farmed or scarred land grows wild. Its town loses [b]%d resolve[/b]." % Rules.OVERGROW_DAMAGE
 		"mist":
-			c.type = "POWER · A TOWN · RANGE %d" % Rules.RANGE
+			c.type = "POWER · A TOWN · RANGE %d" % Rules.POWERS[id].reach
 			c.text = "A town about to act does [b]nothing[/b] this turn."
 		"flood":
-			c.type = "POWER · BY A RIVER · RANGE %d" % Rules.RANGE
+			c.type = "POWER · BY A RIVER · RANGE %d" % Rules.POWERS[id].reach
 			c.text = "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]%d resolve[/b]." % Rules.FLOOD_DAMAGE
 	var a := action(id)
 	if id in GROWTH:
 		c.reason = Rules.legal(s, a)
+		if c.reason == Rules.NEED_PICK:  # the pick comes after the click
+			c.reason = ""
 		if id == "spread" and s.phase == GameState.Phase.GROWTH:  # legal wants a target; ask for any
 			c.reason = "" if not Rules.targets(s, a).is_empty() else "no untouched land within %d of a root" % Rules.SPREAD_REACH
 	else:

@@ -117,13 +117,15 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--auto=") and game != null:
 			for i in a.trim_prefix("--auto=").to_int():  # instant: no flights or effects
-				game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+				var o := Rules.offer(game.state)
+				game.act({"type": "growth", "option": "awaken", "pick": o[0]} if i < 2 and not o.is_empty() else {"type": "growth", "option": "gather"})
 				_end_turn_now(false)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--arm=") and game != null and a.trim_prefix("--arm=") in Hud.IDS:
 			_card(a.trim_prefix("--arm="))
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--cast=") and game != null and a.trim_prefix("--cast=") in Hud.IDS:
+			game.grant(a.trim_prefix("--cast="))  # debug: own the power to cast
 			var act := Hud.action(a.trim_prefix("--cast="))
 			if not act.get("option", "") in Hud.INSTANT:
 				var ts := Rules.targets(game.state, act)
@@ -210,6 +212,9 @@ func _begin(g: Game) -> void:
 ## Plays an action. It applies at once (HUD, markers, undo); the card then flies to its target and,
 ## when it lands, the board changes and the effects play (Reduced motion: no flight, no delay).
 func _play(action: Dictionary) -> void:
+	var o := Rules.offer(game.state)
+	if action.get("option") == "awaken" and not action.has("pick") and not o.is_empty():
+		action = action.merged({"pick": o[0]})  # until the picker (D1b): the first offer
 	var before := game.state.clone()
 	if not game.act(action):
 		_after()

@@ -10,7 +10,7 @@ enum Phase { GROWTH, POWERS, OVER }
 enum Result { NONE, WIN, LOSE }
 
 const FIELDS := ["seed", "turn", "phase", "result", "reason", "roots", "energy", "powers", "used",
-	"draft", "towns", "owner", "worked", "next_wave", "landings", "events"]
+	"spirit", "towns", "owner", "worked", "next_wave", "landings", "events"]
 
 var seed := 0
 var turn := 1
@@ -22,7 +22,7 @@ var roots := {}  # Vector2i -> true
 var energy := 0
 var powers: Array[String] = []
 var used: Array[String] = []  # powers used this turn
-var draft: Array[String] = []  # powers still to gain, in order
+var spirit := "moss"  # a key of Rules.SPIRITS
 var towns: Array[Dictionary] = []  # {id, home, resolve, hit, alive, intent: {kind, target}}; id = index
 var owner := {}  # Vector2i -> town id, for live farms and lumber camps
 var worked := {}  # Vector2i -> turns a live farm has been worked
