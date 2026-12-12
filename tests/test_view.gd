@@ -232,6 +232,8 @@ func _finish(board) -> void:
 	await _test_card_effects_review(board)
 	await _test_playtest_main()
 	await _test_awaken_main()
+	await _test_picker_main()
+	await _test_hand()
 	await _test_sound()
 	await _test_menu()
 	await _test_menu_main()
@@ -725,10 +727,35 @@ func _test_action_bar_review(board) -> void:
 	r = H.click(s, "spread", "tremor")
 	check(r.play == null and r.armed == "spread" and r.refusal == "choose growth first", "a refused click keeps the armed card (%s)" % [r])
 	r = H.click(s, "spread", "awaken")
-	check(r.play == {"type": "growth", "option": "awaken"} and r.armed == "", "an instant card disarms")
-	# number keys
-	check(H.for_key(KEY_1) == "gather" and H.for_key(KEY_3) == "spread" and H.for_key(KEY_4) == "tremor" and H.for_key(KEY_7) == "flood", "keys 1-7 are the cards in order")
-	check(H.for_key(KEY_0) == "" and H.for_key(KEY_8) == "", "keys outside 1-7 are no card")
+	check(r.play == null and r.armed == "awaken" and r.refusal == "", "D1b: click awaken with spread armed arms awaken (its picker) instead (%s)" % [r])
+	r = H.click(s, "", "awaken")
+	check(r.play == null and r.armed == "awaken" and r.refusal == "", "D1b: click awaken arms it: the picker opens, nothing played (%s)" % [r])
+	r = H.click(s, "awaken", "awaken")
+	check(r.play == null and r.armed == "", "D1b: click awaken again closes its picker (%s)" % [r])
+	r = H.click(s, "awaken", "gather")
+	check(r.play == {"type": "growth", "option": "gather"} and r.armed == "" and r.refusal == "", "D1b: click gather with the picker open plays gather and disarms (%s)" % [r])
+	var instant: Variant = (H as Script).get_script_constant_map().get("INSTANT")
+	check(instant == ["gather"], "D1b: Hud.INSTANT is [\"gather\"] (got %s)" % [instant])
+	var every := s.clone()
+	every.powers.assign(Rules.POWERS.keys())
+	r = H.click(every, "", "awaken")
+	check(r.play == null and r.armed == "" and r.refusal == "no powers left to awaken", "D1b: every power owned: click awaken is refused (%s)" % [r])
+	# number keys: the hand on show (D1b: for_key(s, k))
+	if _d1b_has(H, "for_key", 2):
+		var keys := {KEY_1: "gather", KEY_2: "awaken", KEY_3: "spread", KEY_4: ""}
+		for k in keys:
+			check(H.for_key(s, k) == keys[k], "D1b: growth phase: key %s is '%s' (got '%s')" % [OS.get_keycode_string(k), keys[k], H.for_key(s, k)])
+		var pw := s.clone()
+		Rules.apply(pw, {"type": "growth", "option": "gather"})
+		check(pw.phase == GameState.Phase.POWERS and pw.powers == ["tremor", "overgrow"], "fixture: after gather, powers phase with tremor and overgrow")
+		keys = {KEY_1: "tremor", KEY_2: "overgrow", KEY_3: ""}
+		for k in keys:
+			check(H.for_key(pw, k) == keys[k], "D1b: powers phase (tremor, overgrow owned): key %s is '%s' (got '%s')" % [OS.get_keycode_string(k), keys[k], H.for_key(pw, k)])
+		var ten := s.clone()
+		ten.phase = GameState.Phase.POWERS
+		ten.powers.assign(range(10).map(func(i): return "p%d" % i))
+		check(H.for_key(ten, KEY_9) == "p8", "D1b: ten owned: key 9 is the ninth (got '%s')" % H.for_key(ten, KEY_9))
+		check(H.for_key(ten, KEY_0) == "" and H.for_key(ten, KEY_A) == "", "D1b: keys 0 and A are no card")
 
 	var hud = H.new()
 	hud.show_game(g)
@@ -1483,7 +1510,7 @@ func _pt_digest(sd: int) -> int:
 	return g.state.digest()
 
 
-# --- D1a: main's Awaken card (until D1b's picker) keeps the first power on offer ---
+# --- D1a: main's Awaken card keeps the power picked (D1b: through the picker) ---
 
 func _test_awaken_main() -> void:
 	var main = load("res://main.tscn").instantiate()
@@ -1501,8 +1528,11 @@ func _test_awaken_main() -> void:
 		var want: String = o[0]
 		var had: Array = main.game.state.powers.duplicate()
 		main._card("awaken")
+		check(main.hud.has_signal("picked"), "awaken main: Hud has signal picked (seed %d)" % sd)
+		if main.hud.has_signal("picked") and main.game.log.is_empty():
+			main.hud.emit_signal("picked", want)
 		await process_frame
-		check(main.game.state.powers == had + [want], "clicking Awaken adds offer[0] %s (seed %d, powers %s, refusal '%s')" % [want, sd, main.game.state.powers, main.game.refusal])
+		check(main.game.state.powers == had + [want], "picking offer[0] %s in Awaken's picker adds it (seed %d, powers %s, refusal '%s')" % [want, sd, main.game.state.powers, main.game.refusal])
 		check(main.game.log.size() == 1 and main.game.log[0].get("pick") == want, "the played Awaken carries its pick %s (seed %d, log %s)" % [want, sd, main.game.log])
 		var texts: Array = main.effects.get_children().filter(func(n): return n is Label3D and n.get_meta("part", "") == "text").map(func(n): return n.text)
 		check("%s awakens" % want.capitalize() in texts, "the Awaken effect says '%s awakens' (seed %d, texts %s)" % [want.capitalize(), sd, texts])
@@ -2246,13 +2276,19 @@ func _test_card_art() -> void:
 	var hud_script: Script = HudR
 	var consts: Dictionary = hud_script.get_script_constant_map()
 	var ids: Array = consts.IDS
-	# ELEMENT table
-	var el: Variant = consts.get("ELEMENT")
-	check(el is Dictionary, "card art: Hud has const ELEMENT")
-	if el is Dictionary:
-		check(el == CA_ELEMENT, "card art: ELEMENT is the agreed table (got %s)" % [el])
+	# the element table (D1b: CARDS[id].element; ELEMENT and FLAVOR are gone)
+	var cards: Variant = consts.get("CARDS")
+	check(cards is Dictionary, "card art: Hud has const CARDS")
+	if cards is Dictionary:
+		var got := {}
+		for id in cards:
+			got[id] = cards[id].get("element") if cards[id] is Dictionary else null
+		check(got == CA_ELEMENT, "card art: CARDS[id].element is the agreed table (got %s)" % [got])
 		for id in ids:
-			check(el.get(id) in CA_ELEMENTS, "card art: ELEMENT[%s] is one of the five elements (got %s)" % [id, el.get(id)])
+			check(got.get(id) in CA_ELEMENTS, "card art: CARDS[%s].element is one of the five elements (got %s)" % [id, got.get(id)])
+	check(consts.get("ELEMENT") == null, "card art: Hud.ELEMENT is gone (CARDS replaces it)")
+	check(consts.get("FLAVOR") == null, "card art: Hud.FLAVOR is gone (CARDS replaces it)")
+	var el: Dictionary = CA_ELEMENT  # the frames follow the agreed table
 	# frames per element, the old frame gone, sizes
 	for e in CA_ELEMENTS:
 		var path := "res://assets/cards/frame_%s.png" % e
@@ -2281,7 +2317,7 @@ func _test_card_art() -> void:
 		var frame := b.get_node_or_null("Frame") as TextureRect
 		if frame == null:
 			no_frame.append(id)
-		if frame != null and el is Dictionary and el.has(id):
+		if frame != null and el.has(id):
 			var want := "res://assets/cards/frame_%s.png" % el[id]
 			check(ResourceLoader.exists(want) and frame.texture == load(want), "card art: card %s frame is %s" % [id, want])
 		var art := b.get_node_or_null("Art") as TextureRect
@@ -2425,7 +2461,7 @@ func _cast_fly() -> void:
 	var c: Control = hud.fly("tremor", to)
 	check(c.pivot_offset == HudR.FACE / 2.0, "cast fly: the copy pivots at its centre (pivot_offset %s)" % c.pivot_offset)
 	if has_glow:
-		_cast_colors(c, "tremor", glow[HudR.ELEMENT["tremor"]])
+		_cast_colors(c, "tremor", glow[_d1b_element("tremor")])
 	var c0 := _cast_centre(c)
 	_cast_step(0.1)
 	check(_cast_centre(c).y < c0.y and c.scale.x > HudR.HAND_SCALE,
@@ -2448,7 +2484,7 @@ func _cast_fly() -> void:
 
 	var f: Control = hud.fly("flood", to)
 	if has_glow:
-		_cast_colors(f, "flood", glow[HudR.ELEMENT["flood"]])
+		_cast_colors(f, "flood", glow[_d1b_element("flood")])
 	await _ce_settle()
 
 	var q: Control = hud.fly("tremor", to, 0.2)
@@ -3161,3 +3197,341 @@ func _lv_main_load(main, lv: Variant) -> void:
 	check(fog.size() == 1 and _lv_at(fog[0], found[1]), "linger load: the loaded game shows the fog on %s (%d fogs)" % [found[1], fog.size()])
 	main.save_path = ""
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(LV_SAVE))
+
+
+# --- D1b: the hand follows the phase (growth cards, then your powers), Awaken's picker ---
+
+const D1B_GROWTH_SCALE := 0.8
+const D1B_PILE_SCALE := 0.25
+## card(s, id) before D1b (seed 7, growth and powers phase alike): [title, type, text, flavor]; CARDS must keep it word for word.
+const D1B_SNAP := {
+	"gather": ["Gather", "GROWTH", "Gain [b]3 energy[/b].", "“Every leaf remembers the light.”"],
+	"awaken": ["Awaken", "GROWTH", "Learn a power: [b]Flood[/b] or [b]Mist[/b]. Gain [b]1 energy[/b].", "“The old wood opens its eyes.”"],
+	"spread": ["Spread", "GROWTH · REACH 2", "Grow a root in untouched forest, meadow or hills within [b]2[/b] of a root.", "“Where one root drinks, another follows.”"],
+	"tremor": ["Tremor", "POWER · A TOWN · RANGE 2", "The town loses [b]2 resolve[/b]. At 0 it leaves; its land falls to ruin.", "“The island turns over in its sleep.”"],
+	"overgrow": ["Overgrow", "POWER · WORKED LAND · RANGE 2", "Cleared, farmed or scarred land grows wild. Its town loses [b]1 resolve[/b].", "“Fences are only suggestions.”"],
+	"mist": ["Mist", "POWER · A TOWN · RANGE 2", "A town about to act does [b]nothing[/b] this turn.", "“They woke, and the world was gone.”"],
+	"flood": ["Flood", "POWER · BY A RIVER · RANGE 2", "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]2 resolve[/b].", "“The river remembers its old bed.”"],
+}
+
+
+## Whether Hud has static func f taking argc arguments (one FAIL if not), so calls stay safe before it exists.
+func _d1b_has(H: Script, f: String, argc: int) -> bool:
+	for m in H.get_script_method_list():
+		if m.name == f and m.args.size() == argc:
+			return true
+	check(false, "D1b: Hud.%s takes %d argument(s)" % [f, argc])
+	return false
+
+
+## Card id's element: Hud.CARDS[id].element, read by name (the agreed table while CARDS is missing).
+func _d1b_element(id: String) -> String:
+	var cards: Variant = (HudR as Script).get_script_constant_map().get("CARDS")
+	if cards is Dictionary and cards.get(id) is Dictionary:
+		return cards[id].get("element", CA_ELEMENT[id])
+	return CA_ELEMENT[id]
+
+
+func _test_hand() -> void:
+	var H: Variant = _ab_hud()
+	if H == null:
+		return
+	_hd_cards(H)
+	_hd_hand(H)
+	_hd_spacing(H)
+	await _hd_layout(H)
+	await _hd_picker(H)
+
+
+# 1. CARDS: one row per card, every power has one, card() text unchanged
+func _hd_cards(H: Variant) -> void:
+	var consts: Dictionary = (H as Script).get_script_constant_map()
+	var cards: Variant = consts.get("CARDS")
+	check(cards is Dictionary, "D1b: Hud has const CARDS")
+	check(consts.get("IDS") == AB_IDS, "D1b: Hud.IDS stays the literal card list (got %s)" % [consts.get("IDS")])
+	if cards is Dictionary:
+		var keys: Array = cards.keys()
+		keys.sort()
+		var want: Array = AB_IDS.duplicate()
+		want.sort()
+		check(keys == want, "D1b: CARDS has a row for exactly the cards in IDS (got %s)" % [cards.keys()])
+		var glow: Dictionary = consts.get("GLOW", {})
+		for id in cards:
+			var row: Variant = cards[id]
+			check(row is Dictionary and row.get("element") in glow, "D1b: CARDS[%s].element is a key of GLOW (got %s)" % [id, row])
+			for k in ["flavor", "type", "text"]:
+				var v: Variant = row.get(k) if row is Dictionary else null
+				check(v is String and v != "", "D1b: CARDS[%s].%s is a non-empty String (got %s)" % [id, k, v])
+	for p in Rules.POWERS:
+		check(p in consts.get("IDS", []), "D1b: power %s is in IDS" % p)
+	var g := Game.new()
+	g.start(7)
+	for phase in ["growth", "powers"]:
+		if phase == "powers":
+			check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
+		for id in AB_IDS:
+			var c: Dictionary = H.card(g.state, id)
+			var got := [c.get("title"), c.get("type"), c.get("text"), c.get("flavor")]
+			check(got == D1B_SNAP[id], "D1b: card(s, %s) in the %s phase reads as before (got %s)" % [id, phase, got])
+
+
+# 2. hand(s): the growth cards in the growth phase, else the powers owned, in owned order
+func _hd_hand(H: Variant) -> void:
+	if not _d1b_has(H, "hand", 1):
+		return
+	var g := Game.new()
+	g.start(7)
+	check(H.hand(g.state) == AB_GROWTH, "D1b: hand of a fresh game is the growth cards (got %s)" % [H.hand(g.state)])
+	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
+	check(H.hand(g.state) == ["tremor", "overgrow"], "D1b: after Gather the hand is the powers owned (got %s)" % [H.hand(g.state)])
+	var a := Game.new()
+	a.start(7)
+	check("flood" in _offer(a.state), "fixture: seed 7 offers flood")
+	check(a.act({"type": "growth", "option": "awaken", "pick": "flood"}), "fixture: awaken flood")
+	check(H.hand(a.state) == ["tremor", "overgrow", "flood"], "D1b: after Awaken (flood) the hand is tremor, overgrow, flood (got %s)" % [H.hand(a.state)])
+	a.state.phase = GameState.Phase.OVER
+	check(H.hand(a.state) == a.state.powers, "D1b: game over: the hand is the powers owned (got %s)" % [H.hand(a.state)])
+
+
+# 3. spacing(n): cards side by side up to 7; more overlap to keep the 7-card width
+func _hd_spacing(H: Variant) -> void:
+	var consts: Dictionary = (H as Script).get_script_constant_map()
+	check(consts.get("GROWTH_SCALE") is float and is_equal_approx(consts.get("GROWTH_SCALE"), D1B_GROWTH_SCALE), "D1b: Hud.GROWTH_SCALE is 0.8 (got %s)" % [consts.get("GROWTH_SCALE")])
+	check(consts.get("PILE_SCALE") is float and is_equal_approx(consts.get("PILE_SCALE"), D1B_PILE_SCALE), "D1b: Hud.PILE_SCALE is 0.25 (got %s)" % [consts.get("PILE_SCALE")])
+	check(is_equal_approx(consts.get("HAND_SCALE", 0.0), 0.5), "D1b: Hud.HAND_SCALE stays 0.5")
+	if not _d1b_has(H, "spacing", 1):
+		return
+	var w: float = HudR.FACE.x * 0.5
+	for n in range(1, 8):
+		check(is_equal_approx(H.spacing(n), w + 8.0), "D1b: spacing(%d) is W + 8 = %.1f (got %s)" % [n, w + 8.0, H.spacing(n)])
+	var full := 6.0 * (w + 8.0) + w
+	for n in range(8, 15):
+		var width: float = H.spacing(n) * (n - 1) + w
+		check(absf(width - full) < 0.01, "D1b: %d cards keep the 7-card width %.1f (got %.2f)" % [n, full, width])
+	for n in range(7, 14):
+		check(H.spacing(n + 1) < H.spacing(n), "D1b: spacing(%d) < spacing(%d)" % [n + 1, n])
+	check(H.spacing(14) < w, "D1b: 14 cards overlap (spacing %s < W %s)" % [H.spacing(14), w])
+
+
+func _hd_shown(hud: Variant, id: String) -> bool:
+	return (hud.cards[id] as Control).is_visible_in_tree()
+
+
+func _hd_rect(hud: Variant, id: String) -> Rect2:
+	return (hud.cards[id] as Control).get_global_rect()
+
+
+## The ids shown left to right at scale sc, in the order given (one FAIL each otherwise).
+func _hd_row(hud: Variant, ids: Array, sc: float, label: String) -> void:
+	for i in ids.size():
+		var b: Button = hud.cards[ids[i]]
+		check(_hd_shown(hud, ids[i]), "D1b %s: %s is shown" % [label, ids[i]])
+		check(is_equal_approx(b.scale.x, sc), "D1b %s: %s at scale %s (got %s)" % [label, ids[i], sc, b.scale.x])
+		if i > 0:
+			check(_hd_rect(hud, ids[i - 1]).position.x < _hd_rect(hud, ids[i]).position.x,
+				"D1b %s: %s left of %s (x %s, %s)" % [label, ids[i - 1], ids[i], _hd_rect(hud, ids[i - 1]).position.x, _hd_rect(hud, ids[i]).position.x])
+
+
+## Every card in `left` ends before any card in `right` starts.
+func _hd_left_of(hud: Variant, left: Array, right: Array, label: String) -> void:
+	for a in left:
+		for b in right:
+			check(_hd_rect(hud, a).end.x <= _hd_rect(hud, b).position.x + 0.5,
+				"D1b %s: %s ends (x %s) before %s starts (x %s)" % [label, a, _hd_rect(hud, a).end.x, b, _hd_rect(hud, b).position.x])
+
+
+func _hd_show(hud: Variant, g: Game) -> void:
+	hud.show_game(g)
+	await process_frame
+	await process_frame
+
+
+# 4. the layout follows the phase (Reduced motion: it snaps)
+func _hd_layout(H: Variant) -> void:
+	var hud: Variant = H.new()
+	hud.show_settings(0, true)
+	root.add_child(hud)
+	var g := Game.new()
+	g.start(7)
+	await _hd_show(hud, g)
+	# growth: the three growth cards big, captioned; the powers owned in a small pile to the right
+	_hd_row(hud, AB_GROWTH, D1B_GROWTH_SCALE, "growth")
+	var cap: Variant = hud.get("_caption")
+	check(cap is Label, "D1b: Hud has a _caption Label")
+	if cap is Label:
+		check(cap.is_visible_in_tree() and "GROWTH" in cap.text, "D1b growth: the caption shows and says GROWTH (shown %s, '%s')" % [cap.is_visible_in_tree(), cap.text])
+	for id in ["tremor", "overgrow"]:
+		check(_hd_shown(hud, id) and is_equal_approx(hud.cards[id].scale.x, D1B_PILE_SCALE), "D1b growth: owned %s shown at PILE_SCALE (shown %s, scale %s)" % [id, _hd_shown(hud, id), hud.cards[id].scale.x])
+	_hd_left_of(hud, AB_GROWTH, ["tremor", "overgrow"], "growth")
+	for id in ["mist", "flood"]:
+		check(not _hd_shown(hud, id), "D1b growth: unowned %s is hidden" % id)
+	hud.hover("gather")
+	check(hud.cards["gather"].position.y < hud.cards["spread"].position.y, "D1b growth: the hovered gather lifts")
+	check(hud._zoom.position.y + HudR.FACE.y <= _hd_rect(hud, "gather").position.y, "D1b growth: the zoom (bottom %s) sits above the hovered gather (top %s)" % [hud._zoom.position.y + HudR.FACE.y, _hd_rect(hud, "gather").position.y])
+	hud.hover("")
+	# fly: the copy starts at the card's own scale
+	var c: Variant = hud.fly("gather", Vector2(400, 300))
+	if c is Control:
+		check(is_equal_approx(c.scale.x, hud.cards["gather"].scale.x) and is_equal_approx(c.scale.x, D1B_GROWTH_SCALE),
+			"D1b: fly(gather) in the growth phase starts at the card's GROWTH_SCALE (copy %s, card %s)" % [c.scale.x, hud.cards["gather"].scale.x])
+	await _ce_settle()
+	# powers: the powers owned in a row at HAND_SCALE, spacing(n) apart; growth cards piled to the left
+	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
+	await _hd_show(hud, g)
+	_hd_row(hud, ["tremor", "overgrow"], HudR.HAND_SCALE, "powers")
+	if H.has_method("spacing"):
+		var step: float = _hd_rect(hud, "overgrow").position.x - _hd_rect(hud, "tremor").position.x
+		check(absf(step - H.spacing(2)) < 1.0, "D1b powers: two powers sit spacing(2) = %s apart (got %s)" % [H.spacing(2), step])
+	for id in AB_GROWTH:
+		check(_hd_shown(hud, id) and is_equal_approx(hud.cards[id].scale.x, D1B_PILE_SCALE), "D1b powers: %s shown at PILE_SCALE (shown %s, scale %s)" % [id, _hd_shown(hud, id), hud.cards[id].scale.x])
+	_hd_left_of(hud, AB_GROWTH, ["tremor", "overgrow"], "powers")
+	for id in ["mist", "flood"]:
+		check(not _hd_shown(hud, id), "D1b powers: unowned %s is hidden" % id)
+	if cap is Label:
+		check(not cap.is_visible_in_tree(), "D1b powers: the caption is hidden")
+	hud.hover("tremor")
+	check(hud.cards["tremor"].position.y < hud.cards["overgrow"].position.y, "D1b powers: the hovered tremor lifts")
+	check(hud._zoom.position.y + HudR.FACE.y <= _hd_rect(hud, "tremor").position.y, "D1b powers: the zoom (bottom %s) sits above the hovered tremor (top %s)" % [hud._zoom.position.y + HudR.FACE.y, _hd_rect(hud, "tremor").position.y])
+	hud.hover("")
+	hud.set_armed("overgrow")
+	check(hud.cards["overgrow"].position.y < hud.cards["tremor"].position.y, "D1b powers: the armed overgrow stays lifted")
+	hud.set_armed("")
+	# a playtest: every power owned
+	var p := Game.new()
+	p.start_playtest(7)
+	await _hd_show(hud, p)
+	for id in AB_POWERS:
+		check(_hd_shown(hud, id) and is_equal_approx(hud.cards[id].scale.x, D1B_PILE_SCALE), "D1b playtest growth: %s shown at PILE_SCALE" % id)
+	check(p.act({"type": "growth", "option": "gather"}), "fixture: playtest gather")
+	await _hd_show(hud, p)
+	_hd_row(hud, p.state.powers, HudR.HAND_SCALE, "playtest powers")
+	if H.has_method("spacing"):
+		var step: float = _hd_rect(hud, p.state.powers[1]).position.x - _hd_rect(hud, p.state.powers[0]).position.x
+		check(absf(step - H.spacing(4)) < 1.0, "D1b playtest: four powers sit spacing(4) = %s apart (got %s)" % [H.spacing(4), step])
+	hud.queue_free()
+	await process_frame
+
+
+## The picker's card faces: its Button descendants with a "Title" Label, in tree order.
+func _hd_faces(picker: Control) -> Array:
+	return picker.find_children("*", "Button", true, false).filter(func(b): return b.get_node_or_null("Title") is Label)
+
+
+func _hd_open(hud: Variant) -> bool:
+	var p: Variant = hud.get("_picker")
+	return p is Control and p.is_visible_in_tree()
+
+
+# 5. Awaken's picker: one face per power on offer; a face emits picked(id), the backdrop cancels
+func _hd_picker(H: Variant) -> void:
+	var hud: Variant = H.new()
+	hud.show_settings(0, true)
+	root.add_child(hud)
+	var g := Game.new()
+	g.start(7)
+	await _hd_show(hud, g)
+	var o := _offer(g.state)
+	check(o.size() == 2, "fixture: seed 7 offers two powers (got %s)" % [o])
+	hud.hover("awaken")
+	check(hud._zoom_note.text == "Click to choose a power", "D1b: hovering Awaken says 'Click to choose a power' (got '%s')" % hud._zoom_note.text)
+	hud.hover("")
+	check(hud.has_signal("picked"), "D1b: Hud has signal picked")
+	var p: Variant = hud.get("_picker")
+	check(p is Control, "D1b: Hud has a _picker Control")
+	if not p is Control:
+		hud.queue_free()
+		await process_frame
+		return
+	check(not _hd_open(hud), "D1b: the picker is closed at rest")
+	hud.set_armed("awaken")
+	await process_frame
+	check(_hd_open(hud), "D1b: arming Awaken opens the picker")
+	check(not hud._banner.visible, "D1b: the armed banner hides while the picker is open")
+	var faces := _hd_faces(p)
+	var titles := faces.map(func(b): return (b.get_node("Title") as Label).text)
+	check(titles == o.map(func(x): return x.capitalize()), "D1b: the picker shows the offer %s in order (got %s)" % [o, titles])
+	var picked := []
+	var played := []
+	if hud.has_signal("picked"):
+		hud.connect("picked", func(id): picked.append(id))
+	hud.played.connect(func(id): played.append(id))
+	if faces.size() == o.size() and o.size() >= 2:
+		faces[1].pressed.emit()
+		check(picked == [o[1]], "D1b: pressing the second face emits picked(%s) (got %s)" % [o[1], picked])
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.pressed = true
+	var bd: Variant = p.get_node_or_null("Backdrop")
+	(bd if bd is Control else p).gui_input.emit(ev)
+	check(played == ["awaken"], "D1b: a click on the picker's backdrop emits played(awaken) (got %s)" % [played])
+	hud.set_armed("")
+	check(not _hd_open(hud), "D1b: disarming closes the picker")
+	hud.queue_free()
+	await process_frame
+
+
+# 6. main: Awaken opens the picker; a pick plays it; Esc closes it; keys follow the hand
+func _test_picker_main() -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._reduced = false
+	main._speed = HudR.SPEEDS.size() - 1  # Instant: the play lands at once
+	var has_picked: bool = main.hud.has_signal("picked")
+	check(has_picked, "picker main: Hud has signal picked")
+	for sd in [7, 3]:
+		main._start_game(sd)
+		var o := _offer(main.game.state)
+		check(o.size() == 2, "picker main fixture: seed %d offers two powers (got %s)" % [sd, o])
+		if o.size() < 2:
+			continue
+		var had: Array = main.game.state.powers.duplicate()
+		# clicking Awaken opens the picker and plays nothing
+		main._card("awaken")
+		check(main._armed == "awaken" and _hd_open(main.hud), "picker main: clicking Awaken opens the picker (seed %d, armed '%s')" % [sd, main._armed])
+		check(main.game.log.is_empty() and main.game.state.powers == had, "picker main: clicking Awaken plays nothing yet (seed %d, log %s)" % [sd, main.game.log])
+		# the second offer, picked
+		if has_picked and main.game.log.is_empty():
+			main.hud.emit_signal("picked", o[1])
+		await process_frame
+		check(main.game.state.powers == had + [o[1]], "picker main: picking %s adds it (seed %d, powers %s, refusal '%s')" % [o[1], sd, main.game.state.powers, main.game.refusal])
+		check(main.game.log.size() == 1 and main.game.log[0].get("pick") == o[1], "picker main: the Awaken carries pick %s (seed %d, log %s)" % [o[1], sd, main.game.log])
+		var texts: Array = main.effects.get_children().filter(func(n): return n is Label3D and n.get_meta("part", "") == "text").map(func(n): return n.text)
+		check("%s awakens" % o[1].capitalize() in texts, "picker main: the effect says '%s awakens' (seed %d, texts %s)" % [o[1].capitalize(), sd, texts])
+		check(main._armed == "" and not _hd_open(main.hud), "picker main: a pick closes the picker (seed %d)" % sd)
+		main._undo()
+		check(main.game.state.powers == had and main.game.log.is_empty(), "picker main: undo takes %s back (seed %d)" % [o[1], sd])
+		check(_offer(main.game.state) == o, "picker main: after undo the offer is the same (seed %d)" % sd)
+		await _ce_settle()
+		# Esc closes the picker, not the game
+		main._start_game(sd)
+		main._card("awaken")
+		main._key(KEY_ESCAPE)
+		check(main._armed == "" and not _hd_open(main.hud), "picker main: Esc closes the picker (seed %d)" % sd)
+		check(not main.menu.pause_visible(), "picker main: Esc with the picker open doesn't open the pause menu (seed %d)" % sd)
+		main.menu.hide_all()
+		# key 2 with the picker open picks the second power
+		main._start_game(sd)
+		main._card("awaken")
+		main._key(KEY_2)
+		await process_frame
+		check(main.game.log.size() == 1 and main.game.log[0].get("pick") == o[1] and main.game.state.powers == had + [o[1]],
+			"picker main: key 2 in the picker picks %s (seed %d, log %s)" % [o[1], sd, main.game.log])
+		await _ce_settle()
+		# keys follow the hand: growth key 2 is Awaken (its picker); after Gather key 1 is the first power
+		main._start_game(sd)
+		main._key(KEY_2)
+		check(main._armed == "awaken" and _hd_open(main.hud) and main.game.log.is_empty(), "picker main: key 2 in the growth phase opens Awaken's picker (seed %d, armed '%s', log %s)" % [sd, main._armed, main.game.log])
+		main.menu.hide_all()
+		main._start_game(sd)
+		main._card("gather")
+		check(main.game.state.phase == GameState.Phase.POWERS, "picker main fixture: gather (seed %d)" % sd)
+		main._key(KEY_1)
+		check(main._armed == "tremor", "picker main: after Gather key 1 arms tremor (seed %d, armed '%s')" % [sd, main._armed])
+		main._disarm()
+		main.menu.hide_all()
+		await _ce_settle()
+	main._speed = 0
+	main.queue_free()
+	await process_frame
