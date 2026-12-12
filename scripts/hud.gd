@@ -16,13 +16,34 @@ signal menu  # the Menu button: open the pause menu
 
 const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
 const GROWTH := ["gather", "awaken", "spread"]
-const INSTANT := ["gather", "awaken"]  # played on click; the other cards wait for a hex
+const INSTANT := ["gather"]  # played on click; Awaken waits for a pick, the other cards for a hex
 const FACE := Vector2(300, 420)  # card face size (the frame PNGs at 1x)
-const HAND_SCALE := 0.5
+const HAND_SCALE := 0.5  # the powers in the hand
+const GROWTH_SCALE := 0.8  # the growth cards, big while you choose one
+const PILE_SCALE := 0.25  # the cards waiting to the side
+const PILE_STEP := Vector2(8, -6)  # each card in a pile sits this far from the one below
+const PILE_GAP := 28.0  # between the hand and its pile
+const LAYOUT_SECONDS := 0.25  # the cards tuck away / fill the hand when the phase changes
 const ART := Rect2(18, 56, 264, 208)  # the frames' art window
-## Each card's element: its frame (assets/cards/frame_<element>.png) and ink colours.
-const ELEMENT := {"gather": "growth", "awaken": "growth", "spread": "growth", "tremor": "stone",
-	"overgrow": "bloom", "mist": "mist", "flood": "water"}
+## Each card: its element (frame assets/cards/frame_<element>.png, inks, glow), flavour, type line
+## (a power's is its target, built into "POWER · <type> · RANGE n") and rules text; {name} is filled
+## with card()'s numbers.
+const CARDS := {
+	"gather": {"element": "growth", "flavor": "“Every leaf remembers the light.”", "type": "GROWTH",
+		"text": "Gain [b]{gather} energy[/b]."},
+	"awaken": {"element": "growth", "flavor": "“The old wood opens its eyes.”", "type": "GROWTH",
+		"text": "Learn a power: {offer}. Gain [b]{awaken} energy[/b]."},
+	"spread": {"element": "growth", "flavor": "“Where one root drinks, another follows.”", "type": "GROWTH · REACH {spread}",
+		"text": "Grow a root in untouched forest, meadow or hills within [b]{spread}[/b] of a root."},
+	"tremor": {"element": "stone", "flavor": "“The island turns over in its sleep.”", "type": "A TOWN",
+		"text": "The town loses [b]{tremor} resolve[/b]. At 0 it leaves; its land falls to ruin."},
+	"overgrow": {"element": "bloom", "flavor": "“Fences are only suggestions.”", "type": "WORKED LAND",
+		"text": "Cleared, farmed or scarred land grows wild. Its town loses [b]{overgrow} resolve[/b]."},
+	"mist": {"element": "mist", "flavor": "“They woke, and the world was gone.”", "type": "A TOWN",
+		"text": "A town about to act does [b]nothing[/b] this turn."},
+	"flood": {"element": "water", "flavor": "“The river remembers its old bed.”", "type": "BY A RIVER",
+		"text": "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]{flood} resolve[/b]."},
+}
 const INK := {  # element -> [type line, footer number]
 	"growth": [Color("e9e2c0"), Color("c9b98a")], "stone": [Color("ecdccb"), Color("b8aa9a")],
 	"bloom": [Color("f0dde4"), Color("d0a8b4")], "mist": [Color("e2e0f2"), Color("aeaac4")],
@@ -39,15 +60,8 @@ const FLY_LIFT := 0.27  # the share of the flight spent lifting
 const GLOW := {"growth": Color("ffd36a"), "stone": Color("ffb347"), "bloom": Color("f6a8c8"),
 	"mist": Color("d8dcff"), "water": Color("6fd0ff")}
 const FLY_END := 0.12  # the flying card's scale when it lands
-const FLAVOR := {
-	"gather": "“Every leaf remembers the light.”",
-	"awaken": "“The old wood opens its eyes.”",
-	"spread": "“Where one root drinks, another follows.”",
-	"tremor": "“The island turns over in its sleep.”",
-	"overgrow": "“Fences are only suggestions.”",
-	"mist": "“They woke, and the world was gone.”",
-	"flood": "“The river remembers its old bed.”",
-}
+
+signal picked(id: String)  # a power chosen in Awaken's picker
 
 var cards := {}  # id -> Button (a card face, scaled into the hand)
 var end_button := Button.new()
@@ -62,7 +76,15 @@ var _speed := 0  # SPEEDS index
 var _serif := SystemFont.new()
 var _serif_bold := SystemFont.new()
 var _serif_italic := SystemFont.new()
-var _hand := HBoxContainer.new()
+var _hand := Control.new()  # the cards, placed by _layout
+var _hand_back := Control.new()  # under the hand's row: clicks between cards don't reach the board
+var _caption := Label.new()  # over the growth cards
+var _shown_phase := -1  # the phase _layout last showed (a change animates)
+var _place := {}  # id -> [slot position, scale] where _layout put each shown card (a glide's end)
+var _layout_tw: Tween
+var _picker := Control.new()  # Awaken's choice: a dim backdrop, a title and the offered powers
+var _picker_row := HBoxContainer.new()
+var _picker_ids: Array = []
 var _zoom := Control.new()  # the enlarged card shown on hover
 var _zoom_note := Label.new()
 var _status := RichTextLabel.new()
@@ -89,41 +111,67 @@ func _init() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE  # clicks on empty space reach the board
 	add_child(root)
 
-	_hand.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_KEEP_SIZE)
-	_hand.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_hand.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_hand.offset_bottom = -12
-	_hand.add_theme_constant_override("separation", 8)
-	_hand.mouse_filter = Control.MOUSE_FILTER_STOP  # gaps between cards don't click the board behind
+	_hand.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hand.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_hand)
+	_hand_back.mouse_filter = Control.MOUSE_FILTER_STOP
+	_hand.add_child(_hand_back)
+	_caption.text = "GROWTH · CHOOSE ONE"
+	_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_caption.add_theme_font_size_override("font_size", 13)
+	_caption.add_theme_color_override("font_color", Color("e9d78a"))
+	_caption.add_theme_constant_override("outline_size", 5)
+	_caption.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	_caption.visible = false
+	_hand.add_child(_caption)
 	for id in IDS:
-		if id == "tremor":  # a gap between growth and powers
-			var gap := Control.new()
-			gap.custom_minimum_size = Vector2(14, 0)
-			gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			_hand.add_child(gap)
-		# Containers lay out by size, so the scaled card sits in a slot. The slot also covers the
-		# lifted position, and hover follows the slot, so a lifting card can't leave the pointer.
+		# The slot also covers the lifted position, and hover follows the slot, so a lifting card
+		# can't leave the pointer.
 		var slot := Control.new()
-		slot.custom_minimum_size = FACE * HAND_SCALE + Vector2(0, LIFT)
-		slot.mouse_filter = Control.MOUSE_FILTER_PASS
+		slot.mouse_filter = Control.MOUSE_FILTER_STOP  # its empty lift strip doesn't click the board behind
 		slot.mouse_entered.connect(func(): hover(id))
 		slot.mouse_exited.connect(func(): if _hovered == id: hover(""))
 		_hand.add_child(slot)
-		var b := Button.new()
-		b.flat = true
-		b.focus_mode = Control.FOCUS_NONE
-		b.size = FACE
+		var b := _face_button(id)
 		b.scale = Vector2.ONE * HAND_SCALE
 		b.position.y = LIFT
 		b.mouse_filter = Control.MOUSE_FILTER_PASS  # clicks press it; hover still reaches the slot
-		b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS  # 2x art drawn at 0.4
-		for st in ["normal", "hover", "pressed", "disabled", "focus", "hover_pressed"]:
-			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
-		_build_face(b, id)
 		b.pressed.connect(func(): played.emit(id))
 		slot.add_child(b)
 		cards[id] = b
+
+	_picker.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_picker.visible = false
+	_picker.mouse_filter = Control.MOUSE_FILTER_STOP  # the board takes no clicks under it
+	_picker.gui_input.connect(func(e):  # a click beside the cards: choose another growth
+		if e is InputEventMouseButton and e.pressed == (e.button_index == MOUSE_BUTTON_LEFT) and e.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:  # right: on release, as on the map
+			played.emit("awaken"))
+	var dim := ColorRect.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.02, 0.04, 0.03, 0.55)
+	_picker.add_child(dim)
+	var box := VBoxContainer.new()
+	box.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
+	box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	box.grow_vertical = Control.GROW_DIRECTION_BOTH
+	box.add_theme_constant_override("separation", 14)
+	_picker.add_child(box)
+	for t in [["Awaken a power", _serif_bold, 40, Color("f7f1dc")],
+			["Choose one · it joins your hand and you gain %d energy · Esc to choose another growth" % Rules.AWAKEN_ENERGY, _serif, 18, Color("d9e8b8")]]:
+		var l := Label.new()
+		l.text = t[0]
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.add_theme_font_override("font", t[1])
+		l.add_theme_font_size_override("font_size", t[2])
+		l.add_theme_color_override("font_color", t[3])
+		l.add_theme_constant_override("outline_size", 6)
+		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+		box.add_child(l)
+	_picker_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_picker_row.add_theme_constant_override("separation", 40)
+	box.add_child(_picker_row)
+	for n in [dim, box, _picker_row]:
+		n.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	_zoom.size = FACE
 	_zoom.visible = false
@@ -258,37 +306,25 @@ func _init() -> void:
 	_banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	_banner.visible = false
 	root.add_child(_banner)
+	root.add_child(_picker)
 	root.add_child(_zoom)  # last: drawn over the panels
+
+
+func _ready() -> void:
+	get_viewport().size_changed.connect(func(): if _state != null: _layout(false))
 
 
 ## What card `id` says and whether it can be played now (and if not, why). Pure.
 static func card(s: GameState, id: String) -> Dictionary:
-	var c := {"title": id.capitalize(), "cost": -1, "flavor": FLAVOR[id], "usable": false, "reason": ""}
+	var d: Dictionary = CARDS[id]
+	var names := Rules.offer(s).map(func(p): return "[b]%s[/b]" % p.capitalize()) if id == "awaken" else []
+	var n := {"gather": Rules.GATHER_ENERGY, "awaken": Rules.AWAKEN_ENERGY, "spread": Rules.SPREAD_REACH,
+		"tremor": Rules.TREMOR_DAMAGE, "overgrow": Rules.OVERGROW_DAMAGE, "flood": Rules.FLOOD_DAMAGE,
+		"offer": " or ".join(names) if not names.is_empty() else "[b]none left[/b]"}
+	var c := {"title": id.capitalize(), "cost": -1, "flavor": d.flavor, "usable": false, "reason": "",
+		"type": d.type, "text": d.text.format(n)}
 	var reach := "%d of a root" % Rules.POWERS.get(id, {}).get("reach", Rules.RANGE)
-	match id:
-		"gather":
-			c.type = "GROWTH"
-			c.text = "Gain [b]%d energy[/b]." % Rules.GATHER_ENERGY
-		"awaken":
-			c.type = "GROWTH"
-			var names := Rules.offer(s).map(func(p): return "[b]%s[/b]" % p.capitalize())
-			var next: String = " or ".join(names) if not names.is_empty() else "[b]none left[/b]"
-			c.text = "Learn a power: %s. Gain [b]%d energy[/b]." % [next, Rules.AWAKEN_ENERGY]
-		"spread":
-			c.type = "GROWTH · REACH %d" % Rules.SPREAD_REACH
-			c.text = "Grow a root in untouched forest, meadow or hills within [b]%d[/b] of a root." % Rules.SPREAD_REACH
-		"tremor":
-			c.type = "POWER · A TOWN · RANGE %d" % Rules.POWERS[id].reach
-			c.text = "The town loses [b]%d resolve[/b]. At 0 it leaves; its land falls to ruin." % Rules.TREMOR_DAMAGE
-		"overgrow":
-			c.type = "POWER · WORKED LAND · RANGE %d" % Rules.POWERS[id].reach
-			c.text = "Cleared, farmed or scarred land grows wild. Its town loses [b]%d resolve[/b]." % Rules.OVERGROW_DAMAGE
-		"mist":
-			c.type = "POWER · A TOWN · RANGE %d" % Rules.POWERS[id].reach
-			c.text = "A town about to act does [b]nothing[/b] this turn."
-		"flood":
-			c.type = "POWER · BY A RIVER · RANGE %d" % Rules.POWERS[id].reach
-			c.text = "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]%d resolve[/b]." % Rules.FLOOD_DAMAGE
+	c.type = c.type.format(n) if id in GROWTH else "POWER · %s · RANGE %d" % [d.type, Rules.POWERS[id].reach]
 	var a := action(id)
 	if id in GROWTH:
 		c.reason = Rules.legal(s, a)
@@ -317,10 +353,24 @@ static func click(s: GameState, armed: String, id: String) -> Dictionary:
 	return {"play": null, "armed": "" if armed == id else id, "refusal": ""}
 
 
-## Card for number key `k` (KEY_1 = the first card), or "".
-static func for_key(k: int) -> String:
+## The cards in the hand, left to right: the growth cards while you choose one, then the powers
+## you own, in the order you got them. Pure.
+static func hand(s: GameState) -> Array:
+	return GROWTH if s.phase == GameState.Phase.GROWTH else Array(s.powers)
+
+
+## Card for number key `k` (KEY_1 = the first card in the hand; keys 1-9), or "". Pure.
+static func for_key(s: GameState, k: int) -> String:
+	var h := hand(s)
 	var i := k - KEY_1
-	return IDS[i] if i >= 0 and i < IDS.size() else ""
+	return h[i] if i >= 0 and i < mini(h.size(), 9) else ""
+
+
+## The step between the left edges of n powers in the hand: side by side up to 7, then overlapping
+## to keep the width of 7. Pure.
+static func spacing(n: int) -> float:
+	var w := FACE.x * HAND_SCALE
+	return w + 8.0 if n <= 7 else 6.0 * (w + 8.0) / (n - 1)
 
 
 ## The action card `id` plays, without its target.
@@ -339,6 +389,8 @@ func show_game(g) -> void:
 		b.disabled = not c.usable
 		_fill(b, c)
 		b.modulate = Color.WHITE if c.usable else Color(0.5, 0.5, 0.5, 0.85)
+	_layout(_shown_phase != -1 and _shown_phase != s.phase and not motion_check.button_pressed)
+	_shown_phase = s.phase
 	_lift()
 	end_button.disabled = s.phase != GameState.Phase.POWERS
 	undo_button.disabled = g.log.is_empty()
@@ -364,7 +416,7 @@ func show_game(g) -> void:
 ## The cast: the card lifts and swells with its element's glow, arcs to `to` tilting into the turn
 ## with a trail of sparks, and bursts into a flash there (Impact).
 func fly(id: String, to: Vector2, seconds := FLY_SECONDS) -> Control:
-	var col: Color = GLOW[ELEMENT[id]]
+	var col: Color = GLOW[CARDS[id].element]
 	var c := Control.new()
 	c.size = FACE
 	c.pivot_offset = FACE / 2.0  # it turns and shrinks about its centre
@@ -404,9 +456,9 @@ func fly(id: String, to: Vector2, seconds := FLY_SECONDS) -> Control:
 	trail.emitting = false  # it sheds sparks along the arc
 	c.add_child(trail)
 	var from: Button = cards[id]
-	var start := (from.global_position if from.is_inside_tree() else Vector2.ZERO) + FACE * HAND_SCALE / 2.0
+	var start := (from.global_position if from.is_inside_tree() else Vector2.ZERO) + FACE * from.scale / 2.0
 	c.position = start - FACE / 2.0
-	c.scale = Vector2.ONE * HAND_SCALE
+	c.scale = from.scale
 	add_child(c)
 	var lift := seconds * FLY_LIFT
 	var arc := seconds - lift
@@ -414,7 +466,7 @@ func fly(id: String, to: Vector2, seconds := FLY_SECONDS) -> Control:
 	var bend := (top + to) / 2.0 + Vector2(0, -maxf(80.0, top.distance_to(to) * 0.35))
 	var tw := c.create_tween().set_parallel()
 	tw.tween_property(c, "position", top - FACE / 2.0, lift).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw.tween_property(c, "scale", Vector2.ONE * HAND_SCALE * 1.25, lift).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(c, "scale", Vector2.ONE * maxf(from.scale.x, HAND_SCALE) * 1.25, lift).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)  # a piled card swells to a hand card
 	tw.tween_property(glow, "modulate:a", 0.85, lift)
 	tw.chain().tween_callback(func(): trail.emitting = true)
 	tw.chain().tween_method(func(t: float): _arc(c, top, bend, to, t), 0.0, 1.0, arc).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
@@ -518,10 +570,34 @@ func _emit_settings() -> void:
 ## Marks card `id` as waiting for a target ("" for none).
 func set_armed(id: String) -> void:
 	_armed = id
-	_banner.visible = id != ""
+	_banner.visible = id != "" and id != "awaken"  # Awaken's picker says it itself
 	if id != "":
 		_banner.text = "%s: click a highlighted hex    Esc / right-click cancels" % id.capitalize()
 	_lift()
+	_show_picker()
+
+
+## Awaken's picker, open while Awaken is armed: a full-size face per power on offer; a click on
+## one emits picked(id).
+func _show_picker() -> void:
+	_picker.visible = _armed == "awaken" and _state != null and not _resolving
+	if not _picker.visible:
+		return
+	hover("")
+	var ids := Rules.offer(_state)
+	if ids == _picker_ids:
+		return
+	_picker_ids = ids
+	for n in _picker_row.get_children():
+		_picker_row.remove_child(n)
+		n.queue_free()
+	for id in ids:
+		var b := _face_button(id)
+		b.custom_minimum_size = FACE
+		_fill(b, card(_state, id))
+		b.mouse_entered.connect(func(): cue.emit("hover"))
+		b.pressed.connect(func(): picked.emit(id))
+		_picker_row.add_child(b)
 
 
 func hover(id: String) -> void:
@@ -547,20 +623,85 @@ func hover(id: String) -> void:
 		if id == _armed:
 			_zoom_note.text = "Click a highlighted hex · click the card again to cancel"
 		else:
-			_zoom_note.text = "Click to play" if id in INSTANT else "Click, then click a highlighted hex"
+			_zoom_note.text = "Click to play" if id in INSTANT else "Click to choose a power" if id == "awaken" else "Click, then click a highlighted hex"
 		_zoom_note.add_theme_color_override("font_color", Color("cfe8b0"))
 	else:
 		_zoom_note.text = "Can't play: " + c.reason
 		_zoom_note.add_theme_color_override("font_color", Color("ff9a8a"))
 	var b: Button = cards[id]
 	var vp := b.get_viewport_rect().size if b.is_inside_tree() else Vector2(1600, 900)
-	var x := b.get_global_rect().get_center().x - FACE.x / 2.0
-	_zoom.position = Vector2(clampf(x, ZOOM_LEFT, vp.x - FACE.x - 8), vp.y - FACE.y * HAND_SCALE - FACE.y - 40)
+	var p: Array = _place.get(id, [Vector2(vp.x / 2.0, vp.y - FACE.y * b.scale.y - 12), b.scale.x])  # where it is going, not mid-glide
+	var r := Rect2(p[0] + Vector2(0, b.position.y), FACE * p[1])
+	_zoom.position = Vector2(clampf(r.get_center().x - FACE.x / 2.0, ZOOM_LEFT, vp.x - FACE.x - 8), maxf(8.0, r.position.y - FACE.y - 28))  # clear of the growth caption
+
+
+## Places the cards for the phase: choosing growth, the growth cards big with your powers piled to
+## the right; then your powers in the hand with the growth cards piled to the left. Cards not in
+## either are hidden. `animate`: they glide there.
+func _layout(animate: bool) -> void:
+	var vp := _hand.get_viewport_rect().size if _hand.is_inside_tree() else Vector2(1600, 900)
+	var growth := _state.phase == GameState.Phase.GROWTH
+	var row := hand(_state)
+	var sc := GROWTH_SCALE if growth else HAND_SCALE
+	var w := FACE.x * sc
+	var step := w + 8.0 if growth else spacing(row.size())
+	var width := step * maxi(row.size() - 1, 0) + w
+	var x0 := (vp.x - width) / 2.0
+	var top := vp.y - 12.0 - FACE.y * sc - LIFT
+	var place := {}  # id -> [slot position, scale]
+	for i in row.size():
+		place[row[i]] = [Vector2(x0 + step * i, top), sc]
+	var pile: Array = Array(_state.powers) if growth else GROWTH
+	var pw := FACE.x * PILE_SCALE + PILE_STEP.x * maxi(pile.size() - 1, 0)
+	var px := x0 + width + PILE_GAP if growth else x0 - PILE_GAP - pw
+	for j in pile.size():
+		place[pile[j]] = [Vector2(px + PILE_STEP.x * j, vp.y - 12.0 - FACE.y * PILE_SCALE - LIFT + PILE_STEP.y * j), PILE_SCALE]
+	_hand_back.position = Vector2(x0, top)
+	_hand_back.size = Vector2(width, FACE.y * sc + LIFT)
+	_caption.visible = growth
+	_caption.position = Vector2(x0, top - 22.0)  # above a lifted card
+	_caption.size.x = width
+	_place = place
+	if _layout_tw != null:
+		_layout_tw.kill()  # a resize mid-glide: go straight to the new places
+	if animate:
+		_layout_tw = _hand.create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	for id in IDS:
+		var b: Button = cards[id]
+		var slot := b.get_parent() as Control
+		var was := slot.visible
+		slot.visible = place.has(id)
+		if not slot.visible:
+			continue
+		var to: Vector2 = place[id][0]
+		var k: float = place[id][1]
+		slot.size = FACE * k + Vector2(0, LIFT)
+		if animate and was:
+			_layout_tw.tween_property(slot, "position", to, LAYOUT_SECONDS)
+			_layout_tw.tween_property(b, "scale", Vector2.ONE * k, LAYOUT_SECONDS)
+		else:
+			slot.position = to
+			b.scale = Vector2.ONE * k
+	for id in row + pile:  # drawn left to right: a later card (the newest in a pile) on top
+		_hand.move_child(cards[id].get_parent(), -1)
 
 
 func _lift() -> void:
 	for k in cards:
 		cards[k].position.y = 0.0 if k == _hovered or k == _armed else LIFT
+
+
+## A card face as a flat button (the hand's and the picker's).
+func _face_button(id: String) -> Button:
+	var b := Button.new()
+	b.flat = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.size = FACE
+	b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS  # 2x art drawn small
+	for st in ["normal", "hover", "pressed", "disabled", "focus", "hover_pressed"]:
+		b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+	_build_face(b, id)
+	return b
 
 
 ## The card face's children, at FACE size: art, frame, title, cost gem, type line, rules, flavor, number.
@@ -615,7 +756,7 @@ func _build_face(parent: Control, id: String) -> void:
 
 ## Puts card id's element on a face: its frame, number and inks.
 func _dress(face: Control, id: String) -> void:
-	var e: String = ELEMENT[id]
+	var e: String = CARDS[id].element
 	(face.get_node("Frame") as TextureRect).texture = load("res://assets/cards/frame_%s.png" % e)
 	(face.get_node("Type") as Label).add_theme_color_override("font_color", INK[e][0])
 	var num := face.get_node("Number") as Label

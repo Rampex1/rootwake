@@ -3524,7 +3524,7 @@ func _test_picker_main() -> void:
 		main._key(KEY_2)
 		check(main._armed == "awaken" and _hd_open(main.hud) and main.game.log.is_empty(), "picker main: key 2 in the growth phase opens Awaken's picker (seed %d, armed '%s', log %s)" % [sd, main._armed, main.game.log])
 		main.menu.hide_all()
-		main._start_game(sd)
+		main._start_game(sd, true)  # a playtest: a root by every town, so Tremor has a target
 		main._card("gather")
 		check(main.game.state.phase == GameState.Phase.POWERS, "picker main fixture: gather (seed %d)" % sd)
 		main._key(KEY_1)

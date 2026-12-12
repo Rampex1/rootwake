@@ -1,6 +1,6 @@
 extends Node3D
 ## Sandbox (demo island: hover and select tiles) and, after N (or P: a playtest), game mode: a rules-engine game
-## played with the card HUD (hud.gd) or keys 1-7, Backspace, Enter (design: research/design/rules-engine.md §5.6).
+## played with the card HUD (hud.gd) or keys 1-9, Backspace, Enter (design: research/design/rules-engine.md §5.6).
 ## Screenshot mode for automated checks: godot --path . -- --shot=/abs/out.png [--zoom=9]
 ##   [--game=SEED] starts game mode on that seed; [--auto=N] then plays N turns (Awaken on the first
 ##   two, then Gather; End turn), instantly;
@@ -75,6 +75,7 @@ func _ready() -> void:
 	add_child(linger)
 	effects.cam = cam
 	hud.played.connect(_card)
+	hud.picked.connect(_pick)
 	hud.end_turn.connect(_end_turn)
 	hud.undo.connect(_undo)
 	hud.settings_changed.connect(_settings)
@@ -127,7 +128,11 @@ func _ready() -> void:
 		if a.begins_with("--cast=") and game != null and a.trim_prefix("--cast=") in Hud.IDS:
 			game.grant(a.trim_prefix("--cast="))  # debug: own the power to cast
 			var act := Hud.action(a.trim_prefix("--cast="))
-			if not act.get("option", "") in Hud.INSTANT:
+			if act.get("option") == "awaken":  # the first offer
+				var o := Rules.offer(game.state)
+				if not o.is_empty():
+					act.pick = o[0]
+			elif not act.get("option", "") in Hud.INSTANT:
 				var ts := Rules.targets(game.state, act)
 				act.target = ts[0] if not ts.is_empty() else null
 				if ts.is_empty():
@@ -212,9 +217,6 @@ func _begin(g: Game) -> void:
 ## Plays an action. It applies at once (HUD, markers, undo); the card then flies to its target and,
 ## when it lands, the board changes and the effects play (Reduced motion: no flight, no delay).
 func _play(action: Dictionary) -> void:
-	var o := Rules.offer(game.state)
-	if action.get("option") == "awaken" and not action.has("pick") and not o.is_empty():
-		action = action.merged({"pick": o[0]})  # until the picker (D1b): the first offer
 	var before := game.state.clone()
 	if not game.act(action):
 		_after()
@@ -278,7 +280,8 @@ func _flush_landings() -> void:
 	_landings.clear()
 
 
-## A card was clicked (or its key pressed): Gather and Awaken play at once, the rest wait for a hex.
+## A card was clicked (or its key pressed): Gather plays at once, Awaken opens its picker, the rest
+## wait for a hex.
 func _card(id: String) -> void:
 	var r := Hud.click(game.state, _armed, id)
 	game.refusal = r.refusal
@@ -289,6 +292,11 @@ func _card(id: String) -> void:
 		_play(r.play)
 	else:
 		_after()
+
+
+## A power was chosen in Awaken's picker.
+func _pick(id: String) -> void:
+	_play({"type": "growth", "option": "awaken", "pick": id})
 
 
 func _end_turn() -> void:
@@ -493,7 +501,7 @@ func _after() -> void:
 		return
 	var over := game.state.phase == GameState.Phase.OVER
 	markers.show_state(game.state, null if over else game.preview(), board.terrain)
-	if _armed != "":
+	if _armed != "" and _armed != "awaken":  # Awaken waits for a pick, not a hex
 		markers.show_targets(Rules.targets(game.state, Hud.action(_armed)), board.terrain)
 	hud.set_armed(_armed)
 	hud.show_game(game)
@@ -625,8 +633,15 @@ func _key(k: Key) -> void:
 	if game == null:
 		return
 	match k:
-		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7:
-			_card(Hud.for_key(k))
+		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9:
+			if _armed == "awaken":  # the picker is open: keys choose among its cards
+				var o := Rules.offer(game.state)
+				if k - KEY_1 < o.size():
+					_pick(o[k - KEY_1])
+			else:
+				var id := Hud.for_key(game.state, k)
+				if id != "":
+					_card(id)
 		KEY_ESCAPE:
 			if _armed != "":
 				_disarm()
