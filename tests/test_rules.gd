@@ -3588,7 +3588,7 @@ func _test_cast_plan() -> void:
 	check(kinds.size() == 6, "cast fixture: motes, text, tremor, sprout, mist and flood entries (got %s)" % [kinds.keys()])
 
 
-# --- Linger: what this turn's Mist and Flood leave on the island (EffectsView.linger, pure) ---
+# --- Linger: what this turn's Mist, Flood, Tremor and Overgrow leave on the island (EffectsView.linger, pure) ---
 
 func _test_linger() -> void:
 	var E: Variant = load(CE_PATH) if ResourceLoader.exists(CE_PATH) else null
@@ -3606,8 +3606,8 @@ func _test_linger() -> void:
 	_lg_game(E)
 
 
-## linger(s, log, step, resolving); checks it leaves s and log alone and returns {mist: Array, flood: Array}
-## (if not, a shape whose "empty" and "equal" checks fail too).
+## linger(s, log, step, resolving); checks it leaves s and log alone and returns {mist: Array, flood: Array,
+## tremor: Array, overgrow: Array} (a key missing reads as [G5_NONE], so its "empty" and "equal" checks fail too).
 func _lg(E: Variant, s: GameState, log: Array, step: int, resolving: bool) -> Dictionary:
 	var d := s.digest()
 	var was := log.duplicate(true)
@@ -3616,7 +3616,15 @@ func _lg(E: Variant, s: GameState, log: Array, step: int, resolving: bool) -> Di
 	check(log == was, "linger leaves the log unchanged")
 	var ok: bool = got is Dictionary and got.get("mist") is Array and got.get("flood") is Array
 	check(ok, "linger returns {mist: Array, flood: Array} (got %s)" % [got])
-	return got if ok else {"mist": [G5_NONE], "flood": [{"hex": G5_NONE, "hexes": []}]}
+	var more: bool = got is Dictionary and got.get("tremor") is Array and got.get("overgrow") is Array
+	check(more, "linger returns tremor: Array and overgrow: Array too (got %s)" % [got])
+	var out: Dictionary = got if ok else {"mist": [G5_NONE], "flood": [{"hex": G5_NONE, "hexes": []}]}
+	if not more:
+		out = out.duplicate()
+		for k in ["tremor", "overgrow"]:
+			if not out.get(k) is Array:
+				out[k] = [G5_NONE]
+	return out
 
 
 ## The target and its neighbours that aren't ocean (or off the map), sorted.
@@ -3632,7 +3640,7 @@ func _lg_entry(e: Variant, c: Vector2i, want: Array) -> bool:
 
 
 func _lg_empty(got: Dictionary) -> bool:
-	return got.mist.is_empty() and got.flood.is_empty()
+	return got.mist.is_empty() and got.flood.is_empty() and got.tremor.is_empty() and got.overgrow.is_empty()
 
 
 # 1. mist: a play gives its town hex; nothing for an empty log; undo takes it away
@@ -3700,12 +3708,33 @@ func _lg_order(E: Variant) -> void:
 		"linger: two Floods give two entries sorted by hex, (-1, 0) then (0, 0) (got %s)" % [got.flood])
 
 
-# 5. every other play leaves nothing
+# 5. Tremor and Overgrow give their target hexes (sorted, no duplicates; at every step while resolving);
+#    Gather, Awaken and Spread leave nothing
 func _lg_others(E: Variant) -> void:
 	var s := _g3_town_map()
-	var log: Array = [_gather(), _awaken(), _spread(Vector2i(1, 0)), _pw("tremor", HOME), _pw("overgrow", Vector2i(0, 1))]
-	check(_lg_empty(_lg(E, s, log, 0, false)), "linger: Gather, Awaken, Spread, Tremor and Overgrow leave nothing")
-	check(_lg_empty(_lg(E, s, log, 0, true)), "linger: other plays leave nothing while resolving either")
+	var o := Vector2i(0, 1)
+	var got := _lg(E, s, [_pw("tremor", HOME)], 0, false)
+	check(_g5_eq(got.tremor, [HOME]), "linger: a Tremor play gives its hex %s (got %s)" % [HOME, got.tremor])
+	check(got.mist.is_empty() and got.flood.is_empty() and got.overgrow.is_empty(), "linger: a Tremor play leaves no fog, water or vines (got %s)" % [got])
+	got = _lg(E, s, [_pw("overgrow", o)], 0, false)
+	check(_g5_eq(got.overgrow, [o]), "linger: an Overgrow play gives its hex %s (got %s)" % [o, got.overgrow])
+	check(got.mist.is_empty() and got.flood.is_empty() and got.tremor.is_empty(), "linger: an Overgrow play leaves no fog, water or rocks (got %s)" % [got])
+	var a := Vector2i(2, 0)
+	var b := Vector2i(-2, 0)
+	got = _lg(E, s, [_pw("tremor", a), _pw("overgrow", a), _pw("tremor", b), _pw("overgrow", b)], 0, false)
+	check(_g5_eq(got.tremor, [b, a]), "linger: two Tremors give two hexes, sorted (got %s)" % [got.tremor])
+	check(_g5_eq(got.overgrow, [b, a]), "linger: two Overgrows give two hexes, sorted (got %s)" % [got.overgrow])
+	got = _lg(E, s, [_pw("tremor", HOME), _pw("tremor", HOME), _pw("overgrow", o), _pw("overgrow", o)], 0, false)
+	check(_g5_eq(got.tremor, [HOME]), "linger: two Tremors on one hex give one entry (got %s)" % [got.tremor])
+	check(_g5_eq(got.overgrow, [o]), "linger: two Overgrows on one hex give one entry (got %s)" % [got.overgrow])
+	var both: Array = [_pw("tremor", HOME), _pw("overgrow", o)]
+	for st in range(0, Rules.SETTLER_STEPS + 1):
+		got = _lg(E, s, both, st, true)
+		check(_g5_eq(got.tremor, [HOME]) and _g5_eq(got.overgrow, [o]),
+			"linger: resolving at step %d, the Tremor and Overgrow stay (got %s)" % [st, got])
+	var log: Array = [_gather(), _awaken(), _spread(Vector2i(1, 0))]
+	check(_lg_empty(_lg(E, s, log, 0, false)), "linger: Gather, Awaken and Spread leave nothing")
+	check(_lg_empty(_lg(E, s, log, 0, true)), "linger: Gather, Awaken and Spread leave nothing while resolving either")
 
 
 # 6. a real playtest through Game: Gather, Tremor, Mist, Flood; then End turn step by step
@@ -3717,8 +3746,13 @@ func _lg_game(E: Variant) -> void:
 	check(g.act(_gather()), "linger fixture: Gather in a playtest")
 	var ts := Rules.targets(g.state, {"type": "power", "id": "tremor"})
 	if not ts.is_empty():
-		g.act(_pw("tremor", ts[0]))
-	check(_lg_empty(_lg(E, g.state, g.log, g.step, g.resolving)), "linger: a playtest's Gather and Tremor leave nothing")
+		check(g.act(_pw("tremor", ts[0])), "linger fixture: Tremor in a playtest (%s)" % g.refusal)
+		var tg := _lg(E, g.state, g.log, g.step, g.resolving)
+		check(_g5_eq(tg.tremor, [ts[0]]), "linger playtest: the Tremor's hex %s (got %s)" % [ts[0], tg.tremor])
+		check(tg.mist.is_empty() and tg.flood.is_empty() and tg.overgrow.is_empty(), "linger playtest: Gather and Tremor leave no fog, water or vines (got %s)" % [tg])
+		check(g.undo(), "linger fixture: undo the Tremor")
+		check(_lg_empty(_lg(E, g.state, g.log, g.step, g.resolving)), "linger playtest: after undo the Tremor leaves nothing")
+		check(g.act(_pw("tremor", ts[0])), "linger fixture: Tremor again")
 	var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
 	check(not ms.is_empty() and g.act(_pw("mist", ms[0] if not ms.is_empty() else HOME)), "linger fixture: Mist in a playtest")
 	var fs := Rules.targets(g.state, {"type": "power", "id": "flood"})
@@ -3741,12 +3775,16 @@ func _lg_game(E: Variant) -> void:
 	check(g.begin_end_turn(), "linger fixture: begin End turn")
 	got = _lg(E, g.state, g.log, g.step, g.resolving)
 	check(_g5_eq(got.mist, [ms[0]]) and got.flood.size() == 1, "linger playtest: End turn begun (step 0): fog and water stay (got %s)" % [got])
+	if not ts.is_empty():
+		check(_g5_eq(got.tremor, [ts[0]]), "linger playtest: End turn begun (step 0): the Tremor stays (got %s)" % [got.tremor])
 	for i in 50:
 		if not g.resolving:
 			break
 		g.next_step()
 		got = _lg(E, g.state, g.log, g.step, g.resolving)
 		if g.resolving:
+			if not ts.is_empty():
+				check(_g5_eq(got.tremor, [ts[0]]), "linger playtest: after step %d the Tremor stays (got %s)" % [g.step, got.tremor])
 			check(got.mist.is_empty(), "linger playtest: after step %d the fog has lifted (got %s)" % [g.step, got.mist])
 			check(got.flood.size() == 1 and _lg_entry(got.flood[0], f, want), "linger playtest: after step %d the water stays (got %s)" % [g.step, got.flood])
 	check(not g.resolving, "linger fixture: End turn finished")

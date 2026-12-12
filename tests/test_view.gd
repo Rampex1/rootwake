@@ -2691,6 +2691,10 @@ func _test_linger_view(board) -> void:
 	await process_frame
 	await _lv_view(board, m)
 	await _ce_settle()
+	await _lv_fog_thin(board, m)
+	await _ce_settle()
+	await _lv_rocks_vines(board, m)
+	await _ce_settle()
 	root.remove_child(board)
 	await _lv_main()
 
@@ -2812,6 +2816,123 @@ func _lv_view(board, m: MapData) -> void:
 	await process_frame
 
 
+## Level land hexes with level land all round, sorted.
+func _lv_flat(tm, m: MapData) -> Array:
+	var keys: Array = m.terrain.keys()
+	keys.sort()
+	return keys.filter(func(h): return _cast_flat(tm, h) and Hex.neighbors(h).all(func(n): return _cast_flat(tm, n)))
+
+
+## The instance "fade" of every child of a fog holder (null where unset).
+func _lv_fades(holder: Node) -> Array:
+	return holder.get_children().map(func(q): return q.get_instance_shader_parameter("fade") if q is GeometryInstance3D else null)
+
+
+## Every fade a number in (lo, hi].
+func _lv_fades_in(fades: Array, lo: float, hi: float) -> bool:
+	return not fades.is_empty() and fades.all(func(v): return (v is float or v is int) and v > lo and v <= hi)
+
+
+# 1b. the fog rolls in, then thins out once it has arrived, so the town shows through
+func _lv_fog_thin(board, m: MapData) -> void:
+	var tm = board.terrain
+	var flat := _lv_flat(tm, m)
+	if flat.is_empty():
+		return  # _lv_view already failed on it
+	var lv: Variant = _lv_new()
+	if lv == null:
+		return
+	lv.present({"mist": [flat[0]]}, tm, false)
+	var fog := _cast_parts(lv, "fog")
+	check(fog.size() == 1, "linger view fog thins fixture: one fog (%d)" % fog.size())
+	if fog.size() != 1:
+		lv.queue_free()
+		return
+	await process_frame
+	for tw in get_processed_tweens():
+		tw.custom_step(0.5)
+	var early := _lv_fades(fog[0])
+	check(_lv_fades_in(early, 0.0, INF), "linger view: 0.5 s after it arrives the fog shows (fade > 0; fades %s)" % [early])
+	for tw in get_processed_tweens():
+		tw.custom_step(60.0)
+	await process_frame
+	await process_frame
+	check(is_instance_valid(fog[0]) and fog[0].get_parent() == lv, "linger view: the thinning fog survives tweens stepped 60 s")
+	var late := _lv_fades(fog[0]) if is_instance_valid(fog[0]) else []
+	check(_lv_fades_in(late, 0.0, 0.5), "linger view: once settled the fog has thinned to a fade in (0, 0.5] so the town shows (fades %s)" % [late])
+	lv.queue_free()
+	await process_frame
+
+
+## GeometryInstance3D nodes under n that are visible in the tree.
+func _lv_visible_geo(n: Node) -> int:
+	return _rf_tree(n).filter(func(x): return x is GeometryInstance3D and x.is_visible_in_tree()).size()
+
+
+# 1c. Tremor's rocks and Overgrow's vines stay like the fog and water: one part per hex, kept by a repeat, they
+#     survive skipped tweens, fade then free when gone from d, clear empties them
+func _lv_rocks_vines(board, m: MapData) -> void:
+	var tm = board.terrain
+	var flat := _lv_flat(tm, m)
+	if flat.size() < 2:
+		return  # _lv_view already failed on it
+	var c: Vector2i = flat[0]
+	var o: Vector2i = flat[flat.size() - 1]
+	var d := {"tremor": [c], "overgrow": [o]}
+	var lv: Variant = _lv_new()
+	if lv == null:
+		return
+	lv.present(d, tm, false)
+	var rocks := _cast_parts(lv, "tremor")
+	var vines := _cast_parts(lv, "overgrow")
+	check(rocks.size() == 1 and _lv_at(rocks[0], c), "linger view: one tremor part, meta hex %s (%d)" % [c, rocks.size()])
+	check(vines.size() == 1 and _lv_at(vines[0], o), "linger view: one overgrow part, meta hex %s (%d)" % [o, vines.size()])
+	if rocks.size() != 1 or vines.size() != 1:
+		lv.queue_free()
+		return
+	var n: int = lv.get_child_count()
+	lv.present(d.duplicate(true), tm, false)
+	check(lv.get_child_count() == n, "linger view: the same tremor and overgrow again add nothing (%d -> %d)" % [n, lv.get_child_count()])
+	check(_cast_parts(lv, "tremor") == rocks and _cast_parts(lv, "overgrow") == vines, "linger view: the same d keeps the same rocks and vines")
+
+	await process_frame
+	for tw in get_processed_tweens():
+		tw.custom_step(60.0)
+	await process_frame
+	await process_frame
+	check(is_instance_valid(rocks[0]) and rocks[0].get_parent() == lv, "linger view: the tremor part survives tweens stepped 60 s")
+	check(is_instance_valid(vines[0]) and vines[0].get_parent() == lv, "linger view: the overgrow part survives tweens stepped 60 s")
+	if not is_instance_valid(rocks[0]) or not is_instance_valid(vines[0]):
+		lv.queue_free()
+		return
+	check(_lv_visible_geo(rocks[0]) > 0, "linger view: the tremor part shows something (visible GeometryInstance3D under it)")
+	check(_lv_visible_geo(vines[0]) > 0, "linger view: the overgrow part shows something (visible GeometryInstance3D under it)")
+
+	# the Tremor taken away: still there at once, then freed; the vines stay
+	lv.present({"overgrow": [o]}, tm, false)
+	check(is_instance_valid(rocks[0]) and rocks[0].get_parent() == lv, "linger view: a tremor part no longer in d fades first (still there at once)")
+	await _ce_settle()
+	check(_cast_parts(lv, "tremor").is_empty() and not is_instance_valid(rocks[0]), "linger view: without the Tremor, its part is freed after its tweens")
+	check(_cast_parts(lv, "overgrow") == vines, "linger view: without the Tremor, the vines stay")
+
+	# the Overgrow taken away: still there at once, then freed; the rocks (back) stay
+	lv.present(d, tm, false)
+	rocks = _cast_parts(lv, "tremor")
+	check(rocks.size() == 1, "linger view: the Tremor back, its part is back")
+	lv.present({"tremor": [c]}, tm, false)
+	check(is_instance_valid(vines[0]) and vines[0].get_parent() == lv, "linger view: an overgrow part no longer in d fades first (still there at once)")
+	await _ce_settle()
+	check(_cast_parts(lv, "overgrow").is_empty() and not is_instance_valid(vines[0]), "linger view: without the Overgrow, its part is freed after its tweens")
+	check(_cast_parts(lv, "tremor") == rocks, "linger view: without the Overgrow, the rocks stay")
+
+	lv.present(d, tm, false)
+	lv.clear()
+	await process_frame
+	check(lv.get_child_count() == 0, "linger view: clear() leaves no tremor or overgrow parts (%d children)" % lv.get_child_count())
+	lv.queue_free()
+	await process_frame
+
+
 # 2. main: the fog arrives with the card and leaves with undo; Instant; End turn lifts the fog at step 1 and drains
 #    the water when the turn ends; a new game clears it; a loaded game shows it
 func _lv_main() -> void:
@@ -2825,6 +2946,7 @@ func _lv_main() -> void:
 	var ok: bool = lv is Node3D and lv.has_method("present") and lv.has_method("clear")
 	check(ok, "main.linger is the LingerView (got %s)" % [lv])
 	if ok:
+		await _lv_main_tremor(main, lv)
 		await _lv_main_flow(main, lv)
 		await _lv_main_load(main, lv)
 	main._speed = 0
@@ -2872,6 +2994,13 @@ func _lv_main_flow(main, lv: Variant) -> void:
 	main._play({"type": "power", "id": "flood", "target": fs[0]})
 	var water := _cast_parts(lv, "flood")
 	check(water.size() == 1 and _lv_at(water[0], fs[0]), "linger main: the Flood's water on %s (%d floods)" % [fs[0], water.size()])
+	var ts := Rules.targets(main.game.state, {"type": "power", "id": "tremor"})
+	check(not ts.is_empty(), "linger main fixture: a Tremor target after the Flood")
+	if ts.is_empty():
+		return
+	main._play({"type": "power", "id": "tremor", "target": ts[0]})
+	var rocks := _cast_parts(lv, "tremor")
+	check(rocks.size() == 1 and _lv_at(rocks[0], ts[0]), "linger main Instant: the Tremor's part on %s at once (%d)" % [ts[0], rocks.size()])
 
 	# End turn, step by step as main plays it back (next_step, then _after)
 	main._speed = 0
@@ -2888,6 +3017,7 @@ func _lv_main_flow(main, lv: Variant) -> void:
 		if main.game.resolving:
 			check(_cast_parts(lv, "fog").is_empty(), "linger main: after step %d the fog has lifted" % main.game.step)
 			check(_cast_parts(lv, "flood").size() == 1, "linger main: after step %d the water stays" % main.game.step)
+			check(_cast_parts(lv, "tremor").size() == 1, "linger main: after step %d the Tremor's part stays" % main.game.step)
 	check(not main.game.resolving, "linger main fixture: the settlers' turn finished")
 	check(lv.get_child_count() == 0, "linger main: the turn over, the water has drained and nothing is left (%d children)" % lv.get_child_count())
 
@@ -2903,6 +3033,28 @@ func _lv_main_flow(main, lv: Variant) -> void:
 	await process_frame
 	check(lv.get_child_count() == 0, "linger main: a new game leaves nothing lingering (%d children)" % lv.get_child_count())
 	main._speed = 0
+
+
+# 2b. main: a Tremor's part arrives with the card, stays after its tweens, and leaves with undo
+func _lv_main_tremor(main, lv: Variant) -> void:
+	main._speed = 0
+	main._start_game(main._seed, true)
+	check(main.game.act({"type": "growth", "option": "gather"}), "linger main tremor fixture: Gather in a playtest")
+	var ts := Rules.targets(main.game.state, {"type": "power", "id": "tremor"})
+	check(not ts.is_empty(), "linger main fixture: a Tremor target")
+	if ts.is_empty():
+		return
+	main._play({"type": "power", "id": "tremor", "target": ts[0]})
+	check(not main._landings.is_empty() and _cast_parts(lv, "tremor").is_empty(), "linger main: while the Tremor card flies, no tremor part yet")
+	for tw in get_processed_tweens():
+		tw.custom_step(HudR.FLY_SECONDS + 0.01)
+	await _ce_settle()
+	var rocks := _cast_parts(lv, "tremor")
+	check(main._landings.is_empty() and rocks.size() == 1 and _lv_at(rocks[0], ts[0]),
+		"linger main: once the Tremor lands and its tweens end, one tremor part on %s (%d, %d in flight)" % [ts[0], rocks.size(), main._landings.size()])
+	main._undo()
+	await _ce_settle()
+	check(_cast_parts(lv, "tremor").is_empty(), "linger main: undo takes the Tremor's part away")
 
 
 ## A normal game (it saves) with a Mist played this turn: [game, its town], or [].
