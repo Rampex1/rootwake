@@ -12,6 +12,7 @@ const TerrainMesh = preload("res://scripts/terrain_mesh.gd")
 const T = Island.T
 
 var fails := 0
+var _offer_missing := false
 
 
 func check(ok: bool, msg: String) -> void:
@@ -230,6 +231,7 @@ func _finish(board) -> void:
 	await _test_card_effects(board)
 	await _test_card_effects_review(board)
 	await _test_playtest_main()
+	await _test_awaken_main()
 	await _test_sound()
 	await _test_menu()
 	await _test_menu_main()
@@ -437,6 +439,25 @@ const AB_GROWTH := ["gather", "awaken", "spread"]
 const AB_POWERS := ["tremor", "overgrow", "mist", "flood"]
 
 
+## Rules.offer(s), reached by name so this file compiles before it exists ([] and one failure if missing).
+func _offer(s: GameState) -> Array:
+	var R: Script = Rules
+	if not R.has_method("offer"):
+		if not _offer_missing:
+			check(false, "Rules.offer(s) exists")
+		_offer_missing = true
+		return []
+	return R.call("offer", s)
+
+
+## The --auto growth of turn i (0-based): Awaken the first offer on the first two, then Gather.
+func _auto_growth(s: GameState, i: int) -> Dictionary:
+	var o := _offer(s)
+	if i < 2 and not o.is_empty():
+		return {"type": "growth", "option": "awaken", "pick": o[0]}
+	return {"type": "growth", "option": "gather"}
+
+
 ## scripts/hud.gd, loaded by path so this file compiles before it exists (null if missing).
 func _ab_hud() -> Variant:
 	return load(HUD_PATH) if ResourceLoader.exists(HUD_PATH) else null
@@ -484,9 +505,11 @@ func _ab_cards_growth(H: Variant) -> void:
 	var g: Game = Game.new()
 	g.start(7)
 	var s := g.state
+	check(Rules.legal(s, {"type": "growth", "option": "awaken"}) == "choose a power to awaken",
+		"fixture: a pick-less Awaken is refused with NEED_PICK (got '%s')" % Rules.legal(s, {"type": "growth", "option": "awaken"}))
 	for id in ["gather", "awaken"]:
 		var c := _ab_card(H, s, id)
-		check(c.usable and c.reason == "", "GROWTH: %s usable, no reason" % id)
+		check(c.usable and c.reason == "", "GROWTH: %s usable, no reason (NEED_PICK counts as usable)" % id)
 	check(_ab_has_targets(s, {"type": "growth", "option": "spread"}), "fixture: spread has targets at game start")
 	var sp := _ab_card(H, s, "spread")
 	check(sp.usable and sp.reason == "", "GROWTH: spread usable (it has targets), no reason")
@@ -548,14 +571,14 @@ func _ab_cards_powers(H: Variant) -> void:
 	check("not awakened" in _ab_card(H, s, "flood").reason, "energy 0: flood still 'not awakened' (checked before energy)")
 
 
-# 3. awaken with an empty draft; spread with no reachable hex
+# 3. awaken with every power owned; spread with no reachable hex
 func _ab_cards_refusals(H: Variant) -> void:
 	var g: Game = Game.new()
 	g.start(7)
 	var s := g.state
-	s.draft.clear()
+	s.powers.assign(Rules.POWERS.keys())
 	var aw := _ab_card(H, s, "awaken")
-	check(not aw.usable and aw.reason == "no powers left to awaken", "empty draft: awaken refused (got '%s')" % aw.reason)
+	check(not aw.usable and aw.reason == "no powers left to awaken", "every power owned: awaken refused (got '%s')" % aw.reason)
 	s.roots.clear()
 	var sp := _ab_card(H, s, "spread")
 	check(not sp.usable and sp.reason != "", "no roots, no spread targets: spread unusable with a reason")
@@ -574,7 +597,7 @@ func _ab_cards_over(H: Variant) -> void:
 		check(not c.usable and c.reason == "the game is over", "OVER: %s refused 'the game is over' (got '%s')" % [id, c.reason])
 
 
-# 5. rules text numbers come from the Rules consts; awaken names the next drafted power
+# 5. rules text numbers come from the Rules consts; awaken names each power on offer
 func _ab_cards_text(H: Variant) -> void:
 	var g: Game = Game.new()
 	g.start(7)
@@ -582,13 +605,27 @@ func _ab_cards_text(H: Variant) -> void:
 	check(str(Rules.GATHER_ENERGY) in H.card(s, "gather").text, "gather text has GATHER_ENERGY")
 	var aw: Dictionary = H.card(s, "awaken")
 	check(str(Rules.AWAKEN_ENERGY) in aw.text, "awaken text has AWAKEN_ENERGY")
-	check(s.draft[0].capitalize() in aw.text, "awaken text names the next power %s (got '%s')" % [s.draft[0].capitalize(), aw.text])
-	s.draft.assign(["flood"])
-	check("Flood" in H.card(s, "awaken").text, "awaken text follows the draft (Flood)")
+	var o := _offer(s)
+	check(o.size() == 2, "fixture: a fresh game offers two powers (got %s)" % [o])
+	for p in o:
+		check(p.capitalize() in aw.text, "awaken text names the offered %s (got '%s')" % [p.capitalize(), aw.text])
+	var e := s.clone()
+	e.powers.clear()
+	var o3 := _offer(e)
+	check(o3.size() == 3, "fixture: nothing owned, three on offer (got %s)" % [o3])
+	var t3: String = H.card(e, "awaken").text
+	for p in o3:
+		check(p.capitalize() in t3, "awaken text names each of three offered: %s (got '%s')" % [p.capitalize(), t3])
+	s.powers.append("mist")
+	check(_offer(s) == ["flood"], "fixture: Mist owned, Flood alone on offer (got %s)" % [_offer(s)])
+	var fl: String = H.card(s, "awaken").text
+	check("Flood" in fl and not "Mist" in fl, "awaken text follows the offer: Flood, not Mist (got '%s')" % fl)
 	var sp: Dictionary = H.card(s, "spread")
 	check(str(Rules.SPREAD_REACH) in sp.text + sp.type, "spread text or type has SPREAD_REACH")
 	for id in AB_POWERS:
 		check(str(Rules.RANGE) in H.card(s, id).type, "%s type has RANGE" % id)
+		var reach: Variant = Rules.POWERS[id].get("reach")
+		check(reach is int and str(reach) in H.card(s, id).type, "%s type has its reach %s (got '%s')" % [id, reach, H.card(s, id).type])
 	check(str(Rules.TREMOR_DAMAGE) in H.card(s, "tremor").text, "tremor text has TREMOR_DAMAGE")
 	check(str(Rules.OVERGROW_DAMAGE) in H.card(s, "overgrow").text, "overgrow text has OVERGROW_DAMAGE")
 	check(str(Rules.FLOOD_DAMAGE) in H.card(s, "flood").text, "flood text has FLOOD_DAMAGE")
@@ -1320,7 +1357,7 @@ func _ce_overgrow_fixture() -> Array:
 		var g := Game.new()
 		g.start(sd)
 		for i in 4:
-			g.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			g.act(_auto_growth(g.state, i))
 			g.end_turn()
 		if g.state.phase == GameState.Phase.OVER or not g.act({"type": "growth", "option": "gather"}):
 			continue
@@ -1328,7 +1365,7 @@ func _ce_overgrow_fixture() -> Array:
 			var probe := Game.new()
 			probe.start(sd)
 			for i in 4:
-				probe.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+				probe.act(_auto_growth(probe.state, i))
 				probe.end_turn()
 			probe.act({"type": "growth", "option": "gather"})
 			probe.act({"type": "power", "id": "overgrow", "target": t})
@@ -1340,7 +1377,7 @@ func _ce_overgrow_fixture() -> Array:
 func _ce_turns(main, sd: int) -> void:
 	main._start_game(sd)
 	for i in 4:
-		main.game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+		main.game.act(_auto_growth(main.game.state, i))
 		main._end_turn_now()
 	main._play({"type": "growth", "option": "gather"})
 	main._flush_landings()
@@ -1408,7 +1445,7 @@ func _ce_main() -> void:
 	for sd in 40:
 		main._start_game(sd)
 		for i in 3:
-			main.game.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			main.game.act(_auto_growth(main.game.state, i))
 			main._end_turn_now()
 		if main.game.state.phase == GameState.Phase.OVER or not main.game.act({"type": "growth", "option": "gather"}):
 			continue
@@ -1444,6 +1481,37 @@ func _pt_digest(sd: int) -> int:
 		return 0
 	g.call("start_playtest", sd)
 	return g.state.digest()
+
+
+# --- D1a: main's Awaken card (until D1b's picker) keeps the first power on offer ---
+
+func _test_awaken_main() -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._reduced = false
+	main._speed = HudR.SPEEDS.size() - 1  # Instant: the play lands at once
+	for sd in [7, 3]:
+		main._start_game(sd)
+		var o := _offer(main.game.state)
+		check(o.size() == 2, "awaken main fixture: seed %d offers two powers (got %s)" % [sd, o])
+		if o.is_empty():
+			continue
+		var want: String = o[0]
+		var had: Array = main.game.state.powers.duplicate()
+		main._card("awaken")
+		await process_frame
+		check(main.game.state.powers == had + [want], "clicking Awaken adds offer[0] %s (seed %d, powers %s, refusal '%s')" % [want, sd, main.game.state.powers, main.game.refusal])
+		check(main.game.log.size() == 1 and main.game.log[0].get("pick") == want, "the played Awaken carries its pick %s (seed %d, log %s)" % [want, sd, main.game.log])
+		var texts: Array = main.effects.get_children().filter(func(n): return n is Label3D and n.get_meta("part", "") == "text").map(func(n): return n.text)
+		check("%s awakens" % want.capitalize() in texts, "the Awaken effect says '%s awakens' (seed %d, texts %s)" % [want.capitalize(), sd, texts])
+		check(main.game.undo() and main.game.state.powers == had, "undo takes the awakened power back (seed %d)" % sd)
+		check(_offer(main.game.state) == o, "after undo the offer is the same (seed %d)" % sd)
+		await _ce_settle()
+	main._speed = 0
+	main.queue_free()
+	await process_frame
 
 
 func _test_playtest_main() -> void:
@@ -3063,7 +3131,7 @@ func _lv_mist_game() -> Array:
 		var g := Game.new()
 		g.start(sd)
 		for i in 4:
-			g.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			g.act(_auto_growth(g.state, i))
 			g.end_turn()
 		if g.state.phase == GameState.Phase.OVER or not g.act({"type": "growth", "option": "gather"}):
 			continue

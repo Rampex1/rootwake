@@ -10,6 +10,10 @@ const Rules = preload("res://scripts/rules.gd")
 const SOIL := [Island.T.FOREST, Island.T.MEADOW, Island.T.HILLS]
 
 var fails := 0
+var _offer_missing := false
+
+const MOSS_START := ["tremor", "overgrow"]  # Rules.SPIRITS.moss.start
+const NEED_PICK := "choose a power to awaken"  # Rules.NEED_PICK
 
 
 func check(ok: bool, msg: String) -> void:
@@ -30,7 +34,7 @@ func _imp_vals(m: MapData) -> Dictionary:
 ## Every field of a state by value, independent of digest().
 func _snap(s: GameState) -> Array:
 	return [s.seed, s.turn, s.phase, s.result, s.reason, s.roots.duplicate(true), s.energy,
-		s.powers.duplicate(), s.used.duplicate(), s.draft.duplicate(), s.towns.duplicate(true),
+		s.powers.duplicate(), s.used.duplicate(), s.get("spirit"), s.towns.duplicate(true),
 		s.owner.duplicate(true), s.worked.duplicate(true), s.next_wave, s.landings.duplicate(true),
 		s.events.duplicate(), s.map.surface.duplicate(), _imp_vals(s.map)]
 
@@ -86,8 +90,11 @@ func _init() -> void:
 	# constants
 	check(Rules.LAST_TURN == 12, "LAST_TURN")
 	check(Rules.START_ENERGY == 2, "START_ENERGY")
-	check(Rules.START_POWERS == ["tremor", "overgrow"], "START_POWERS")
-	check(Rules.DRAFT == ["mist", "flood"], "DRAFT")
+	check(_rc("SPIRITS") is Dictionary and _rc("SPIRITS").keys() == ["moss"] and _rc("SPIRITS").moss.get("start") == MOSS_START,
+		"SPIRITS is Moss alone, starting with Tremor and Overgrow (got %s)" % [_rc("SPIRITS")])
+	check(_rc("OFFER") == 3, "OFFER (got %s)" % [_rc("OFFER")])
+	check(_rc("NEED_PICK") == NEED_PICK, "NEED_PICK (got %s)" % [_rc("NEED_PICK")])
+	check(_rc("START_POWERS") == null and _rc("DRAFT") == null, "START_POWERS and DRAFT are gone")
 	check(Rules.WAVES == [[1, 1], [3, 1], [5, 1], [8, 1]], "WAVES")
 	check(Rules.LANDING_SPACING == 3, "LANDING_SPACING")
 	check(Rules.MAX_RESOLVE == 5, "MAX_RESOLVE")
@@ -122,7 +129,8 @@ func _init() -> void:
 		check(st.energy == 2, "start energy 2 (seed %d)" % s)
 		check(st.powers == ["tremor", "overgrow"], "start powers (seed %d)" % s)
 		check(st.used.is_empty(), "start used empty (seed %d)" % s)
-		check(st.draft == ["mist", "flood"], "start draft (seed %d)" % s)
+		check(st.get("spirit") == "moss", "start spirit moss (seed %d, got %s)" % [s, st.get("spirit")])
+		check(not "draft" in st, "a GameState has no draft (seed %d)" % s)
 		check(st.next_wave == 0, "start next_wave 0 (seed %d)" % s)
 		check(st.towns.is_empty(), "start no towns (seed %d)" % s)
 		check(st.reason == "" and st.owner.is_empty() and st.worked.is_empty() and st.events.is_empty(),
@@ -284,7 +292,7 @@ func _init() -> void:
 	cl.energy += 3
 	cl.powers.append("mist")
 	cl.used.append("tremor")
-	cl.draft.append("extra")
+	cl.set("spirit", "tide")
 	cl.towns.append(_town(land7, root0))
 	cl.towns[0]["intent"]["target"] = far
 	cl.owner[land7] = 0
@@ -318,7 +326,7 @@ func _init() -> void:
 	source.energy = 5
 	source.phase = GameState.Phase.POWERS
 	source.powers.append("mist")
-	source.draft.erase("mist")
+	source.set("spirit", "tide")
 	source.roots[land7] = true
 	source.towns.append(_town(land7, root0))
 	source.owner[land7] = 0
@@ -379,7 +387,7 @@ func _init() -> void:
 		["roots", func(s: GameState): s.roots.erase(far)],
 		["powers", func(s: GameState): s.powers.append("mist")],
 		["used", func(s: GameState): s.used.append("tremor")],
-		["draft", func(s: GameState): s.draft.erase("flood")],
+		["spirit", func(s: GameState): s.set("spirit", "tide")],
 		["towns (append)", func(s: GameState): s.towns.append(_town(far, land7))],
 		["towns (resolve)", func(s: GameState): s.towns[0]["resolve"] = 2],
 		["towns (intent)", func(s: GameState): s.towns[0]["intent"]["target"] = root0],
@@ -551,6 +559,7 @@ func _init() -> void:
 	_test_linger()
 	_test_playtest()
 	_test_save()
+	_test_draft()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1342,8 +1351,40 @@ func _gather() -> Dictionary:
 	return {"type": "growth", "option": "gather"}
 
 
-func _awaken() -> Dictionary:
-	return {"type": "growth", "option": "awaken"}
+## Awaken; with `pick` the power to keep (a pick-less Awaken is the HUD's probe: NEED_PICK).
+func _awaken(pick: Variant = null) -> Dictionary:
+	var a := {"type": "growth", "option": "awaken"}
+	if pick != null:
+		a.pick = pick
+	return a
+
+
+## Awaken keeping the first power on offer (pick-less if nothing is on offer).
+func _awaken_first(s: GameState) -> Dictionary:
+	var o := _offer(s)
+	return _awaken(o[0] if not o.is_empty() else null)
+
+
+## Rules.offer(s), reached by name so this file compiles before it exists ([] and one failure if missing).
+func _offer(s: GameState) -> Array:
+	var R: Script = Rules
+	if not R.has_method("offer"):
+		if not _offer_missing:
+			check(false, "Rules.offer(s) exists")
+		_offer_missing = true
+		return []
+	return R.call("offer", s)
+
+
+## A Rules constant by name (null if it doesn't exist), so this file compiles before it exists.
+func _rc(name: String) -> Variant:
+	var R: Script = Rules
+	return R.get_script_constant_map().get(name)
+
+
+## True if `method` of script S takes at least n arguments (so a call with n compiles and runs).
+func _takes(S: Script, method: String, n: int) -> bool:
+	return S.get_script_method_list().any(func(m): return m.name == method and m.args.size() >= n)
 
 
 func _spread(c: Vector2i) -> Dictionary:
@@ -1354,12 +1395,11 @@ func _pw(id: String, c: Vector2i) -> Dictionary:
 	return {"type": "power", "id": id, "target": c}
 
 
-## Phase POWERS, the given energy, every power owned, empty draft.
+## Phase POWERS, the given energy, every power owned (nothing left to awaken).
 func _g3_ready(s: GameState, energy := 10) -> void:
 	s.phase = GameState.Phase.POWERS
 	s.energy = energy
 	s.powers.assign(ALL_POWERS)
-	s.draft.clear()
 
 
 func _imp_at(s: GameState, c: Vector2i, kind: int, state: int) -> bool:
@@ -1406,8 +1446,8 @@ func _g3_refused(g: Game, action: Dictionary, label: String) -> void:
 func _g3_consts() -> void:
 	check(Rules.GATHER_ENERGY == 3 and Rules.AWAKEN_ENERGY == 1 and Rules.RANGE == 2, "GATHER_ENERGY, AWAKEN_ENERGY, RANGE")
 	check(Rules.TREMOR_DAMAGE == 2 and Rules.FLOOD_DAMAGE == 2 and Rules.OVERGROW_DAMAGE == 1, "power damages")
-	check(Rules.POWERS == {"tremor": {"cost": 1}, "overgrow": {"cost": 2}, "mist": {"cost": 1}, "flood": {"cost": 3}},
-		"POWERS costs (got %s)" % [Rules.POWERS])
+	check(Rules.POWERS == {"tremor": {"cost": 1, "reach": Rules.RANGE}, "overgrow": {"cost": 2, "reach": Rules.RANGE},
+		"mist": {"cost": 1, "reach": Rules.RANGE}, "flood": {"cost": 3, "reach": Rules.RANGE}}, "POWERS costs and reaches (got %s)" % [Rules.POWERS])
 
 
 # 1. phases
@@ -1416,18 +1456,17 @@ func _g3_phases() -> void:
 	Rules.new_town(s, HOME)
 	s.roots[Vector2i(1, 0)] = true
 	s.energy = 5
-	s.powers.assign(Rules.START_POWERS)
-	s.draft.assign(Rules.DRAFT)
+	s.powers.assign(MOSS_START)
 	check(s.phase == GameState.Phase.GROWTH, "fixture: phase GROWTH")
 	check(Rules.legal(s, _pw("tremor", HOME)) != "", "a power is refused in GROWTH")
 	check(Rules.legal(s, _gather()) == "", "gather is legal in GROWTH")
 	Rules.apply(s, _gather())
 	check(s.phase == GameState.Phase.POWERS, "a growth moves the phase to POWERS")
-	for a in [_gather(), _awaken(), _spread(Vector2i(2, 0))]:
+	for a in [_gather(), _awaken("mist"), _spread(Vector2i(2, 0))]:
 		check(Rules.legal(s, a) != "", "a second growth is refused in POWERS: %s" % [a])
 	check(Rules.legal(s, _pw("tremor", HOME)) == "", "a power is legal in POWERS")
 	s.phase = GameState.Phase.OVER
-	for a in [_gather(), _awaken(), _spread(Vector2i(2, 0)), _pw("tremor", HOME)]:
+	for a in [_gather(), _awaken("mist"), _spread(Vector2i(2, 0)), _pw("tremor", HOME)]:
 		check(Rules.legal(s, a) != "", "OVER refuses %s" % [a])
 
 	var g: Game = Game.new()
@@ -1452,8 +1491,7 @@ func _g3_spread_map() -> GameState:
 	_put(s, Vector2i(1, -1), MapData.Kind.FARM, MapData.State.RUINED)
 	s.map.surface[Vector2i(1, -1)] = MapData.Surface.NATURAL
 	s.energy = 2
-	s.powers.assign(Rules.START_POWERS)
-	s.draft.assign(Rules.DRAFT)
+	s.powers.assign(MOSS_START)
 	return s
 
 
@@ -1466,15 +1504,19 @@ func _g3_growth() -> void:
 	check(not s.events.is_empty(), "gather: an event is logged")
 
 	var a := _g3_spread_map()
-	Rules.apply(a, _awaken())
-	check(a.powers == ["tremor", "overgrow", "mist"] and a.draft == ["flood"], "awaken: draft[0] moves to powers (got %s / %s)" % [a.powers, a.draft])
+	check(Rules.legal(a, _awaken("mist")) == "", "fixture: awaken Mist legal (got %s)" % Rules.legal(a, _awaken("mist")))
+	if Rules.legal(a, _awaken("mist")) == "":
+		Rules.apply(a, _awaken("mist"))
+	check(a.powers == ["tremor", "overgrow", "mist"], "awaken: the pick moves to powers (got %s)" % [a.powers])
 	check(a.energy == 3, "awaken: +1 energy (got %d)" % a.energy)
 	check(a.phase == GameState.Phase.POWERS, "awaken: phase POWERS")
 	a.phase = GameState.Phase.GROWTH
-	Rules.apply(a, _awaken())
-	check(a.powers == ["tremor", "overgrow", "mist", "flood"] and a.draft.is_empty(), "awaken twice: flood gained, draft empty")
+	check(_offer(a) == ["flood"], "awaken: Flood is the only power left on offer (got %s)" % [_offer(a)])
+	if Rules.legal(a, _awaken("flood")) == "":
+		Rules.apply(a, _awaken("flood"))
+	check(a.powers == ["tremor", "overgrow", "mist", "flood"], "awaken twice: flood gained, every power owned (got %s)" % [a.powers])
 	a.phase = GameState.Phase.GROWTH
-	check(Rules.legal(a, _awaken()) != "", "awaken refused with an empty draft")
+	check(Rules.legal(a, _awaken()) == "no powers left to awaken", "awaken refused with every power owned (got %s)" % Rules.legal(a, _awaken()))
 	check(Rules.legal(a, _gather()) == "", "fixture: gather still legal then")
 
 	var sp := _g3_spread_map()
@@ -1506,8 +1548,7 @@ func _g3_growth() -> void:
 # 3. power refusals
 func _g3_power_refusals() -> void:
 	var s := _g3_town_map()
-	s.powers.assign(Rules.START_POWERS)
-	s.draft.assign(Rules.DRAFT)
+	s.powers.assign(MOSS_START)
 	var g: Game = _g3_game(s)
 	check(Rules.legal(g.state, _pw("tremor", HOME)) == "", "fixture: tremor on HOME legal")
 	check(Rules.legal(g.state, _pw("overgrow", Vector2i(0, 1))) == "", "fixture: overgrow on the farm legal")
@@ -1881,8 +1922,8 @@ func _g3_preview_cache() -> void:
 	check(g.preview().digest() == p1, "preview after undo equals the earlier one")
 
 
-## Scripted play from Game.start(sd) until OVER (cap 15 turns): Spread on the first legal target in
-## (q, r) order, else Gather; each power in sorted order on its first legal target; then the preview
+## Scripted play from Game.start(sd) until OVER (cap 15 turns): Awaken the first offer while one lasts,
+## else Spread on the first legal target in (q, r) order, else Gather; each power in sorted order on its first legal target; then the preview
 ## must equal the outcome of end_turn.
 func _g3_play(sd: int) -> Dictionary:
 	var g: Game = Game.new()
@@ -1894,8 +1935,8 @@ func _g3_play(sd: int) -> Dictionary:
 	while g.state.phase != GameState.Phase.OVER and turns < 15:
 		turns += 1
 		var growth := _gather()
-		if not g.state.draft.is_empty():
-			growth = _awaken()
+		if not _offer(g.state).is_empty():
+			growth = _awaken_first(g.state)
 		else:
 			for c in keys:
 				if Rules.legal(g.state, _spread(c)) == "":
@@ -2441,8 +2482,8 @@ func _g5_real_maps() -> void:
 		while g.state.phase != GameState.Phase.OVER and turns < 15:
 			turns += 1
 			var growth := _gather()
-			if not g.state.draft.is_empty():
-				growth = _awaken()
+			if not _offer(g.state).is_empty():
+				growth = _awaken_first(g.state)
 			else:
 				for c in keys:
 					if Rules.legal(g.state, _spread(c)) == "":
@@ -2773,12 +2814,12 @@ func _sp_diff(before: Array, m: MapData) -> Dictionary:
 	return out
 
 
-## One turn of the scripted bot (as _g3_play): Awaken while the draft lasts, else Spread on the first
+## One turn of the scripted bot (as _g3_play): Awaken the first offer while one lasts, else Spread on the first
 ## legal hex in (q, r) order, else Gather; then each owned power, sorted, on its first legal hex.
 func _sp_play_turn(g: Game, keys: Array) -> void:
 	var growth := _gather()
-	if not g.state.draft.is_empty():
-		growth = _awaken()
+	if not _offer(g.state).is_empty():
+		growth = _awaken_first(g.state)
 	else:
 		for c in keys:
 			if Rules.legal(g.state, _spread(c)) == "":
@@ -3155,13 +3196,12 @@ func _ce_gather(E: Variant) -> void:
 		_ce_e("text", roots[0], [], "+%d energy" % Rules.GATHER_ENERGY)], "gather")
 
 
-# 2. awaken: motes, "+1 energy", "<Power> awakens" (the power drafted)
+# 2. awaken: motes, "+1 energy", "<Power> awakens" (the power picked, whichever of the offer it is)
 func _ce_awaken(E: Variant) -> void:
 	var roots: Array = [Vector2i(-1, 1), Vector2i(0, 0)]
 	for p in ["mist", "flood"]:
 		var s := _g3_spread_map()
-		s.draft.assign([p])
-		_ce_match(_ce_run(E, s, _awaken()), [_ce_e("motes", null, roots),
+		_ce_match(_ce_run(E, s, _awaken(p)), [_ce_e("motes", null, roots),
 			_ce_e("text", roots[0], [], "+%d energy" % Rules.AWAKEN_ENERGY),
 			_ce_e("text", roots[0], [], "%s awakens" % p.capitalize())], "awaken %s" % p)
 
@@ -3257,7 +3297,7 @@ func _test_card_effects_review() -> void:
 		var g := Game.new()
 		g.start(sd)
 		for i in 4:
-			g.act({"type": "growth", "option": "awaken" if i < 2 else "gather"})
+			g.act(_awaken_first(g.state) if i < 2 else _gather())
 			g.end_turn()
 		if g.state.phase == GameState.Phase.OVER:
 			continue
@@ -3302,6 +3342,8 @@ func _test_playtest() -> void:
 		check(s.energy == 99, "playtest energy is 99 (seed %d, got %d)" % [sd, s.energy])
 		for id in ALL_POWERS:
 			check(id in s.powers, "playtest owns %s (seed %d, powers %s)" % [id, sd, s.powers])
+		for id in Rules.POWERS:
+			check(id in s.powers, "playtest owns every POWERS id: %s (seed %d, powers %s)" % [id, sd, s.powers])
 		check(s.towns.any(func(t): return t.alive), "playtest has a live town (seed %d)" % sd)
 		for r in s.roots:  # placed roots are legal ones
 			check(Rules.is_soil(s.map, r) and s.map.surface[r] == MapData.Surface.NATURAL and not s.map.improvements.has(r),
@@ -3380,12 +3422,12 @@ func _sv_played() -> Array:
 	var g := Game.new()
 	g.start(SV_SEED)
 	var kept := 0
-	# turn 1: Awaken; plain End turn
-	check(g.act(_awaken()), "save fixture: Awaken plays on turn 1 (%s)" % g.refusal)
+	# turn 1: Awaken (the first offer); plain End turn
+	check(g.act(_awaken_first(g.state)), "save fixture: Awaken plays on turn 1 (%s)" % g.refusal)
 	kept += 1
 	check(g.end_turn(), "save fixture: End turn 1")
 	# turn 2: Awaken, a power, undo it, a power again; End turn step by step
-	check(g.act(_awaken()), "save fixture: Awaken plays on turn 2 (%s)" % g.refusal)
+	check(g.act(_awaken_first(g.state)), "save fixture: Awaken plays on turn 2 (%s)" % g.refusal)
 	check(_sv_power(g), "save fixture: a power plays on turn 2")
 	check(g.undo(), "save fixture: undo takes it back")
 	check(g.log.size() == 1, "save fixture: undo left the Awaken")
@@ -3448,9 +3490,15 @@ func _sv_past(g: Game, kept: int) -> void:
 	check(ends.size() == 5, "past: one end per finished turn (5, got %d)" % ends.size())
 	check(past.size() == kept + 5, "past: the kept plays plus the ends (%d, got %d)" % [kept + 5, past.size()])
 	check(not past.is_empty() and past.back().get("type") == "end", "past ends with an end")
-	check(not past.is_empty() and past[0] == _awaken(), "past starts with turn 1's Awaken (got %s)" % [past[0] if not past.is_empty() else null])
+	var first := Game.new()
+	first.start(SV_SEED)
+	var aw := _awaken_first(first.state)
+	check(aw.has("pick"), "save fixture: turn 1 has an offer")
+	check(not past.is_empty() and past[0] == aw, "past starts with turn 1's Awaken and its pick %s (got %s)" % [aw, past[0] if not past.is_empty() else null])
 	var d: Dictionary = g.call("to_save")
-	check(d.get("version") == 1, "to_save: version 1 (got %s)" % [d.get("version")])
+	check(Game.SAVE_VERSION == 2, "SAVE_VERSION 2 (got %d)" % Game.SAVE_VERSION)
+	check(d.get("version") == 2, "to_save: version 2 (got %s)" % [d.get("version")])
+	check(d.get("spirit") == "moss", "to_save: spirit moss (got %s)" % [d.get("spirit")])
 	check(d.get("seed") == SV_SEED, "to_save: seed (got %s)" % [d.get("seed")])
 	check(d.get("turn") == g.state.turn, "to_save: turn (got %s)" % [d.get("turn")])
 	check(d.get("digest") == g.state.digest(), "to_save: digest")
@@ -3483,9 +3531,9 @@ func _sv_round_trip(g: Game) -> void:
 func _sv_mid_turn() -> void:
 	var g := Game.new()
 	g.start(SV_SEED)
-	g.act(_awaken())
+	g.act(_awaken_first(g.state))
 	g.end_turn()
-	check(g.act(_awaken()), "mid-turn fixture: Awaken plays")
+	check(g.act(_awaken_first(g.state)), "mid-turn fixture: Awaken plays")
 	check(_sv_power(g), "mid-turn fixture: a power plays")
 	var S := _sv_script()
 	var h: Variant = _sv_load(S.call("decode", S.call("encode", g.call("to_save"))))
@@ -3494,7 +3542,7 @@ func _sv_mid_turn() -> void:
 		return
 	check(h.state.digest() == g.state.digest(), "mid-turn load: same digest")
 	check(h.state.phase == GameState.Phase.POWERS, "mid-turn load: POWERS phase")
-	check(h.log.size() == 2 and h.log[0] == _awaken() and h.log[1].get("type") == "power" and h.log[1] == g.log[1],
+	check(h.log.size() == 2 and h.log[0] == g.log[0] and h.log[0].get("pick") is String and h.log[1].get("type") == "power" and h.log[1] == g.log[1],
 		"mid-turn load: log has the Awaken and the power (got %s)" % [h.log])
 	check(h.undo(), "mid-turn load: undo works")
 	g.undo()
@@ -3516,6 +3564,13 @@ func _sv_vector_targets(g: Game) -> void:
 			var t: Variant = back.record[i].get("target")
 			check(t is Vector2i and t == d.record[i].target, "decode: target %s comes back as Vector2i (got %s, type %d)" % [d.record[i].target, t, typeof(t)])
 	check(n >= 3, "save fixture: the record has targeted plays (%d)" % n)
+	var picks := 0
+	for i in d.record.size():
+		if d.record[i].get("option") == "awaken":
+			picks += 1
+			var p: Variant = back.record[i].get("pick")
+			check(p is String and p == d.record[i].get("pick"), "decode: Awaken's pick %s comes back (got %s)" % [d.record[i].get("pick"), p])
+	check(picks == 2, "save fixture: the record has both Awakens (%d)" % picks)
 
 
 # bad saves load as null, without crashing
@@ -3530,8 +3585,24 @@ func _sv_rejects(g: Game) -> void:
 	bad.record.insert(0, _pw("tremor", g.state.roots.keys()[0]))
 	check(_sv_load(bad) == null, "from_save: a power before growth in the record -> null")
 	bad = d.duplicate(true)
-	bad.version = 2
-	check(_sv_load(bad) == null, "from_save: version 2 -> null")
+	bad.version = 1
+	check(_sv_load(bad) == null, "from_save: version 1 -> null")
+	bad.version = 3
+	check(_sv_load(bad) == null, "from_save: version 3 -> null")
+	bad = d.duplicate(true)
+	bad.spirit = "tide"
+	check(_sv_load(bad) == null, "from_save: a spirit not in Rules.SPIRITS -> null")
+	bad.erase("spirit")
+	check(_sv_load(bad) == null, "from_save: no spirit -> null")
+	bad = d.duplicate(true)
+	bad.spirit = 5
+	var num: Variant = S.call("decode", S.call("encode", bad))
+	check(num is Dictionary and num.is_empty(), "decode: a spirit that isn't a String -> {} (got %s)" % [num])
+	bad.erase("spirit")
+	var none: Variant = S.call("decode", S.call("encode", bad))
+	check(none is Dictionary and none.is_empty(), "decode: no spirit -> {} (got %s)" % [none])
+	var ok: Variant = S.call("decode", S.call("encode", d))
+	check(ok is Dictionary and ok.get("spirit") == "moss", "decode keeps the spirit (got %s)" % [ok.get("spirit") if ok is Dictionary else ok])
 	bad = d.duplicate(true)
 	bad.erase("record")
 	check(_sv_load(bad) == null, "from_save: no record -> null")
@@ -3575,7 +3646,7 @@ func _test_cast_plan() -> void:
 	# no other entry has `from`
 	var all: Array = []
 	all.append_array(_ce_run(E, _g3_spread_map(), _gather()))
-	all.append_array(_ce_run(E, _g3_spread_map(), _awaken()))
+	all.append_array(_ce_run(E, _g3_spread_map(), _awaken("mist")))
 	all.append_array(_ce_run(E, _g3_town_map(), _pw("tremor", HOME)))
 	all.append_array(_ce_run(E, _g3_over_map(), _pw("overgrow", Vector2i(1, 0))))
 	all.append_array(_ce_run(E, _g3_town_map(), _pw("mist", HOME)))
@@ -3732,7 +3803,7 @@ func _lg_others(E: Variant) -> void:
 		got = _lg(E, s, both, st, true)
 		check(_g5_eq(got.tremor, [HOME]) and _g5_eq(got.overgrow, [o]),
 			"linger: resolving at step %d, the Tremor and Overgrow stay (got %s)" % [st, got])
-	var log: Array = [_gather(), _awaken(), _spread(Vector2i(1, 0))]
+	var log: Array = [_gather(), _awaken("mist"), _spread(Vector2i(1, 0))]
 	check(_lg_empty(_lg(E, s, log, 0, false)), "linger: Gather, Awaken and Spread leave nothing")
 	check(_lg_empty(_lg(E, s, log, 0, true)), "linger: Gather, Awaken and Spread leave nothing while resolving either")
 
@@ -3789,3 +3860,177 @@ func _lg_game(E: Variant) -> void:
 			check(got.flood.size() == 1 and _lg_entry(got.flood[0], f, want), "linger playtest: after step %d the water stays (got %s)" % [g.step, got.flood])
 	check(not g.resolving, "linger fixture: End turn finished")
 	check(_lg_empty(_lg(E, g.state, g.log, g.step, g.resolving)), "linger playtest: once the turn finishes, nothing lingers")
+
+
+# --- D1a: the power draft (Rules.offer, Awaken with a pick, SPIRITS, reach, damage once a town left) ---
+
+func _test_draft() -> void:
+	_dr_offer()
+	_dr_offer_varies()
+	_dr_awaken_legal()
+	_dr_state()
+	_dr_reach()
+	_dr_damage_left()
+
+
+# offer: the powers not owned, OFFER at most, pure and fixed by (seed, turn, powers owned)
+func _dr_offer() -> void:
+	var s: GameState = Rules.new_game(7)
+	var o := _offer(s)
+	check(o.size() == 2 and "mist" in o and "flood" in o, "offer: a fresh game offers Mist and Flood (got %s)" % [o])
+	check(o.all(func(p): return not p in s.powers), "offer: nothing on offer is owned (got %s)" % [o])
+	check(o.is_typed() and o.get_typed_builtin() == TYPE_STRING, "offer: an Array[String]")
+	var d := s.digest()
+	check(_offer(s) == o, "offer: the same twice")
+	randomize()
+	check(_offer(s) == o, "offer: the same after randomize() (no global RNG)")
+	check(s.digest() == d, "offer: leaves the state unchanged")
+
+	var e: GameState = Rules.new_game(7)
+	e.powers.clear()
+	var o3 := _offer(e)
+	var distinct := {}
+	for p in o3:
+		distinct[p] = true
+	check(o3.size() == 3 and distinct.size() == 3 and o3.all(func(p): return Rules.POWERS.has(p)),
+		"offer: with nothing owned, 3 distinct powers of the 4 (got %s)" % [o3])
+
+	var full: GameState = Rules.new_game(7)
+	full.powers.assign(Rules.POWERS.keys())
+	check(_offer(full).is_empty(), "offer: empty when every power is owned (got %s)" % [_offer(full)])
+
+	var g := Game.new()
+	g.start(7)
+	var before := _offer(g.state)
+	check(not before.is_empty() and g.act(_awaken(before[0] if not before.is_empty() else null)), "offer fixture: Awaken the first offer (%s)" % g.refusal)
+	check(_offer(g.state) != before, "offer fixture: owning the pick changes the offer")
+	check(g.undo(), "offer fixture: undo the Awaken")
+	check(_offer(g.state) == before, "offer: the same after Awaken + undo (got %s, was %s)" % [_offer(g.state), before])
+
+
+# offer: shuffled, not sorted: the order differs between seeds and between turns
+func _dr_offer_varies() -> void:
+	var orders := {}
+	var sets := {}
+	var turn_differs := false
+	for sd in 100:
+		var s: GameState = Rules.new_game(sd)
+		orders[str(_offer(s))] = true
+		var t := s.clone()
+		t.turn = 2
+		if _offer(t) != _offer(s):
+			turn_differs = true
+		var e := s.clone()
+		e.powers.clear()
+		var o3 := _offer(e)
+		o3.sort()
+		sets[str(o3)] = true
+	check(orders.size() == 2, "offer: across seeds 0-99 Mist and Flood come in both orders (got %s)" % [orders.keys()])
+	check(turn_differs, "offer: for some seed in 0-99 the offer differs between turns 1 and 2")
+	check(sets.size() > 1, "offer: with nothing owned, which 3 are offered varies by seed (shuffled before the cut; got %s)" % [sets.keys()])
+
+
+# Awaken: refusals in order (nothing left, no pick, not on offer); a pick on offer is kept
+func _dr_awaken_legal() -> void:
+	var full: GameState = Rules.new_game(7)
+	full.powers.assign(Rules.POWERS.keys())
+	check(Rules.legal(full, _awaken()) == "no powers left to awaken", "awaken: every power owned, no pick -> nothing left (got %s)" % Rules.legal(full, _awaken()))
+	check(Rules.legal(full, _awaken("mist")) == "no powers left to awaken", "awaken: every power owned, a pick -> nothing left (got %s)" % Rules.legal(full, _awaken("mist")))
+
+	var s: GameState = Rules.new_game(7)
+	check(Rules.legal(s, _awaken()) == NEED_PICK, "awaken: no pick -> NEED_PICK (got %s)" % Rules.legal(s, _awaken()))
+	for p in ["tremor", "overgrow", "nope"]:
+		check(Rules.legal(s, _awaken(p)) == "not on offer", "awaken: pick %s (owned or unknown) -> not on offer (got %s)" % [p, Rules.legal(s, _awaken(p))])
+	var e: GameState = Rules.new_game(7)
+	e.powers.clear()
+	var o3 := _offer(e)
+	var left: Array = Rules.POWERS.keys().filter(func(p): return not p in o3)
+	check(left.size() == 1, "awaken fixture: one power not owned and not on offer (got %s)" % [left])
+	if left.size() == 1:
+		check(Rules.legal(e, _awaken(left[0])) == "not on offer", "awaken: a power not owned but not on offer -> not on offer (got %s)" % Rules.legal(e, _awaken(left[0])))
+
+	for p in _offer(s):
+		var a := s.clone()
+		check(Rules.legal(a, _awaken(p)) == "", "awaken %s: legal (got %s)" % [p, Rules.legal(a, _awaken(p))])
+		if Rules.legal(a, _awaken(p)) != "":
+			continue
+		Rules.apply(a, _awaken(p))
+		check(a.powers == MOSS_START + [p], "awaken %s: the pick is added (got %s)" % [p, a.powers])
+		check(a.energy == Rules.START_ENERGY + Rules.AWAKEN_ENERGY, "awaken %s: +1 energy (got %d)" % [p, a.energy])
+		check(a.phase == GameState.Phase.POWERS, "awaken %s: phase POWERS" % p)
+
+	var g := Game.new()
+	g.start(7)
+	_g3_refused(g, _awaken(), "Game: a pick-less Awaken")
+	check(g.refusal == NEED_PICK, "Game: a pick-less Awaken is refused with NEED_PICK (got %s)" % g.refusal)
+	_g3_refused(g, _awaken("tremor"), "Game: Awaken an owned power")
+
+
+# GameState.spirit; SPIRITS; new_game and Game.start take the spirit
+func _dr_state() -> void:
+	check("spirit" in GameState.FIELDS and not "draft" in GameState.FIELDS, "FIELDS has spirit, not draft (got %s)" % [GameState.FIELDS])
+	check(GameState.new().get("spirit") == "moss", "a new GameState's spirit is moss")
+	var s: GameState = Rules.new_game(7)
+	check(s.get("spirit") == "moss", "new_game: spirit moss (got %s)" % [s.get("spirit")])
+	var spirits: Variant = _rc("SPIRITS")
+	check(spirits is Dictionary and spirits.has("moss") and s.powers == spirits.moss.get("start"), "new_game: powers are SPIRITS.moss.start (got %s)" % [s.powers])
+	var R: Script = Rules
+	check(_takes(R, "new_game", 2), "Rules.new_game(seed, spirit)")
+	if _takes(R, "new_game", 2):
+		var m: GameState = R.call("new_game", 7, "moss")
+		check(m.digest() == s.digest(), "new_game(7, \"moss\") == new_game(7)")
+	check(_takes(Game, "start", 2), "Game.start(seed, spirit)")
+	if _takes(Game, "start", 2):
+		var g := Game.new()
+		g.call("start", 7, "moss")
+		check(g.state.get("spirit") == "moss" and g.state.digest() == s.digest(), "Game.start(7, \"moss\") is new_game(7, \"moss\")")
+	var t := s.clone()
+	t.set("spirit", "tide")
+	check(t.get("spirit") == "tide" and t.clone().get("spirit") == "tide", "clone keeps the spirit")
+	check(t.digest() != s.digest(), "the spirit changes the digest")
+	var u: GameState = Rules.new_game(7)
+	u.copy_from(t)
+	check(u.get("spirit") == "tide", "copy_from copies the spirit")
+
+
+# reach: every power has one; a target one hex beyond it is refused out of range, naming the reach
+func _dr_reach() -> void:
+	for id in Rules.POWERS:
+		check(Rules.POWERS[id].get("reach") == Rules.RANGE, "POWERS.%s.reach is RANGE (got %s)" % [id, Rules.POWERS[id].get("reach")])
+	var s := _g4_range_map()
+	var root: Vector2i = s.roots.keys()[0]
+	check(s.roots.size() == 1, "reach fixture: one root")
+	for id in Rules.POWERS:
+		var reach: int = Rules.POWERS[id].get("reach", Rules.RANGE)
+		var at := []
+		var beyond := []
+		for c in s.map.terrain:
+			if Hex.distance(root, c) == reach:
+				at.append(c)
+			elif Hex.distance(root, c) == reach + 1:
+				beyond.append(c)
+		check(not at.is_empty() and not beyond.is_empty(), "reach fixture: hexes %d and %d from the root" % [reach, reach + 1])
+		for c in beyond:
+			var why := Rules.legal(s, _pw(id, c))
+			check("out of range" in why and str(reach) in why, "%s on %s, %d from the root: out of range naming reach %d (got %s)" % [id, c, reach + 1, reach, why])
+		for c in at:
+			check(not "out of range" in Rules.legal(s, _pw(id, c)), "%s on %s, %d from the root: not out of range" % [id, c, reach])
+
+
+# damage: a town that left takes no more damage, logs nothing, leaves once
+func _dr_damage_left() -> void:
+	var s := _g3_town_map()
+	var t: Dictionary = s.towns[0]
+	Rules.damage(s, t, Rules.MAX_RESOLVE)
+	check(not t.alive, "damage fixture: the town leaves at 0")
+	var leaves := s.events.filter(func(e): return e == "town 0 leaves").size()
+	check(leaves == 1, "damage fixture: one leave event (got %d)" % leaves)
+	var events := s.events.duplicate()
+	var town := t.duplicate(true)
+	var look := _imp_vals(s.map)
+	Rules.damage(s, t, Rules.TREMOR_DAMAGE)
+	check(s.events == events, "damage on a town that left: no event (got %s)" % [s.events.slice(events.size())])
+	check(t == town, "damage on a town that left: the town is unchanged (got %s)" % [t])
+	check(_imp_vals(s.map) == look, "damage on a town that left: the map is unchanged")
+	Rules.damage(s, t, 0)
+	check(s.events == events, "damage 0 on a town that left: no event")
