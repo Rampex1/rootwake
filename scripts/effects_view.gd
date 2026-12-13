@@ -28,7 +28,7 @@ const TEXT_SECONDS := 1.4
 const SHAKE := 0.06  # camera offset at the start of a shake (world units at the focus)
 ## The light flash each kind casts on the terrain (text casts none).
 const FLASH := {"motes": Color("ffd36a"), "ring": Color("ffd36a"), "tremor": Color("ffb347"),
-	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff"), "aftershock": Color("ffb347")}
+	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff")}
 const AFTERSHOCK_DELAY := 0.35  # the shock reaches a town this long after the play lands
 const AMBER := Color("ffb347")
 
