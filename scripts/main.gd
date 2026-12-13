@@ -54,7 +54,8 @@ var _music := 0.6  # volume levels, linear 0..1
 var _sfx := 0.8
 var _muted := false
 var _saved_spirit := "moss"  # settings.cfg: the spirit last begun
-var _test_run := false  # debug flags or headless: Moss unless --spirit, and the saved spirit is never written
+var _debug := false  # debug flags: the saved spirit is never written
+var _test_run := false  # debug flags or headless: Moss unless --spirit
 var _spirit := "moss"  # the spirit New game offers first and R / N / P start with (debug and headless runs: Moss or --spirit)
 var _armed := ""  # the card waiting for a target hex ("" for none)
 var _right_from := Vector2.ZERO  # where the right button went down (a click, not a drag, cancels)
@@ -109,6 +110,7 @@ func _ready() -> void:
 		_muted = bool(cf.get_value("audio", "muted", false))
 		var sp: Variant = cf.get_value("game", "spirit", "moss")
 		_saved_spirit = sp if sp is String and Rules.SPIRITS.has(sp) else "moss"
+	_debug = debug
 	_test_run = debug or DisplayServer.get_name() == "headless"
 	_spirit = "moss" if _test_run else _saved_spirit  # screenshots and tests don't depend on the last click
 	for a in OS.get_cmdline_user_args():
@@ -428,7 +430,7 @@ func _new_game() -> void:
 
 func _begin_spirit(spirit: String) -> void:
 	_spirit = spirit
-	if spirit != _saved_spirit and not _test_run:  # only a new choice in a real run writes settings.cfg
+	if spirit != _saved_spirit and not _debug:  # only a new choice writes settings.cfg; debug runs never do
 		_saved_spirit = spirit
 		_save_settings()
 	_start_game(_seed, false, spirit)

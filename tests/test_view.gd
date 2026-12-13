@@ -2111,6 +2111,8 @@ func _sel_begin(main, spirit := "moss") -> void:
 
 
 func _test_menu_main() -> void:
+	var orig := ConfigFile.new()  # Begin can write settings.cfg: keep the user's
+	var had_file := orig.load(SND_SETTINGS) == OK
 	DirAccess.remove_absolute(MENU_SAVE)
 	var main = load("res://main.tscn").instantiate()
 	var has_path: bool = "save_path" in main
@@ -2133,6 +2135,10 @@ func _test_menu_main() -> void:
 			ok = false
 	if ok:
 		await _menu_main_flow(main, menu, sd)
+	if had_file:
+		orig.save(SND_SETTINGS)
+	elif FileAccess.file_exists(SND_SETTINGS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SND_SETTINGS))
 	main.queue_free()
 	await process_frame
 	DirAccess.remove_absolute(MENU_SAVE)
@@ -2220,6 +2226,8 @@ func _menu_main_flow(main, menu: Variant, sd: int) -> void:
 ## the Menu button is ignored while the settlers move; the pause menu blocks board clicks;
 ## a save that won't load is set aside, not deleted.
 func _test_menu_review() -> void:
+	var orig := ConfigFile.new()  # Begin can write settings.cfg: keep the user's
+	var had_file := orig.load(SND_SETTINGS) == OK
 	DirAccess.remove_absolute(MENU_SAVE)
 	var bad := MENU_SAVE.get_basename() + ".bad.json"
 	DirAccess.remove_absolute(bad)
@@ -2279,6 +2287,10 @@ func _test_menu_review() -> void:
 	check(main.game == null and main.menu.main_visible(), "review: a damaged save doesn't load")
 	check(not FileAccess.file_exists(MENU_SAVE) and FileAccess.file_exists(bad), "review: a damaged save is set aside, not deleted")
 	check(main.menu._main_note.visible, "review: the menu says the save couldn't be loaded")
+	if had_file:
+		orig.save(SND_SETTINGS)
+	elif FileAccess.file_exists(SND_SETTINGS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SND_SETTINGS))
 	main.queue_free()
 	await process_frame
 	DirAccess.remove_absolute(MENU_SAVE)
@@ -3805,14 +3817,14 @@ func _test_spirit_main() -> void:
 	var had_file := orig.load(SND_SETTINGS) == OK
 	var pre := ConfigFile.new()
 	pre.load(SND_SETTINGS)
-	pre.set_value("game", "spirit", "tide")
+	pre.set_value("game", "spirit", "cairn")  # not tide: begin(tide) must write it
 	pre.save(SND_SETTINGS)
 	var main = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	await process_frame
 	await process_frame
 	main._speed = HudR.SPEEDS.size() - 1  # Instant
-	check(main.get("_spirit") == "moss", "headless: main._spirit is moss though settings.cfg says tide (got %s)" % [main.get("_spirit")])
+	check(main.get("_spirit") == "moss", "headless: main._spirit is moss though settings.cfg says cairn (got %s)" % [main.get("_spirit")])
 	var menu: Variant = main.menu
 	var ok: bool = menu.has_method("show_select") and menu.has_method("select_visible") and menu.has_signal("begin")
 	check(ok, "D2a main: the Menu has show_select, select_visible and begin")
