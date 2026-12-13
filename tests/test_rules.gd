@@ -13,6 +13,8 @@ var fails := 0
 var _offer_missing := false
 
 const MOSS_START := ["tremor", "overgrow"]  # Rules.SPIRITS.moss.start
+const SPIRIT_IDS := ["moss", "tide", "cairn"]  # D2a: Rules.SPIRITS keys, in order
+const SPIRIT_STARTS := {"moss": ["tremor", "overgrow"], "tide": ["flood", "mist"], "cairn": ["tremor", "mist"]}
 const NEED_PICK := "choose a power to awaken"  # Rules.NEED_PICK
 
 
@@ -90,8 +92,11 @@ func _init() -> void:
 	# constants
 	check(Rules.LAST_TURN == 12, "LAST_TURN")
 	check(Rules.START_ENERGY == 2, "START_ENERGY")
-	check(_rc("SPIRITS") is Dictionary and _rc("SPIRITS").keys() == ["moss"] and _rc("SPIRITS").moss.get("start") == MOSS_START,
-		"SPIRITS is Moss alone, starting with Tremor and Overgrow (got %s)" % [_rc("SPIRITS")])
+	var sp: Variant = _rc("SPIRITS")
+	check(sp is Dictionary and sp.keys() == SPIRIT_IDS, "D2a: SPIRITS keys are moss, tide, cairn in that order (got %s)" % [sp])
+	for id in SPIRIT_STARTS:
+		check(sp is Dictionary and sp.get(id) is Dictionary and sp[id].get("start") == SPIRIT_STARTS[id],
+			"D2a: SPIRITS.%s.start is %s (got %s)" % [id, SPIRIT_STARTS[id], sp.get(id) if sp is Dictionary else sp])
 	check(_rc("OFFER") == 3, "OFFER (got %s)" % [_rc("OFFER")])
 	check(_rc("NEED_PICK") == NEED_PICK, "NEED_PICK (got %s)" % [_rc("NEED_PICK")])
 	check(_rc("START_POWERS") == null and _rc("DRAFT") == null, "START_POWERS and DRAFT are gone")
@@ -560,6 +565,7 @@ func _init() -> void:
 	_test_playtest()
 	_test_save()
 	_test_draft()
+	_test_spirits()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -856,6 +862,7 @@ func _g2_exact_pick() -> void:
 func _g2_clear() -> void:
 	var c := Vector2i(1, 0)
 	var s := _tiny({HOME: MEADOW, c: FOREST}, 5)
+	s.spirit = "tide"  # D2a: the base rule (Moss's Deep roots keep a rooted forest)
 	Rules.new_town(s, HOME)
 	s.roots[c] = true
 	_set_intent(s, 0, Rules.CLEAR, c)
@@ -1748,6 +1755,7 @@ func _g3_income() -> void:
 		check(s.turn == 2 and s.phase == GameState.Phase.GROWTH and s.result == GameState.Result.NONE, "income: next turn (%d forests)" % n)
 
 	var t := _tiny({Vector2i(0, 0): MEADOW, Vector2i(1, 0): FOREST, Vector2i(2, 0): FOREST, Vector2i(3, 0): MEADOW})
+	t.spirit = "tide"  # D2a: the base rule (Moss's Deep roots keep a rooted forest)
 	for c in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0)]:
 		t.roots[c] = true
 	Rules.new_town(t, Vector2i(3, 0))
@@ -3590,8 +3598,8 @@ func _sv_rejects(g: Game) -> void:
 	bad.version = 3
 	check(_sv_load(bad) == null, "from_save: version 3 -> null")
 	bad = d.duplicate(true)
-	bad.spirit = "tide"
-	check(_sv_load(bad) == null, "from_save: a spirit not in Rules.SPIRITS -> null")
+	bad.spirit = "zzz"
+	check(_sv_load(bad) == null, "from_save: a spirit not in Rules.SPIRITS (zzz) -> null")
 	bad.erase("spirit")
 	check(_sv_load(bad) == null, "from_save: no spirit -> null")
 	bad = d.duplicate(true)
@@ -4034,3 +4042,323 @@ func _dr_damage_left() -> void:
 	check(_imp_vals(s.map) == look, "damage on a town that left: the map is unchanged")
 	Rules.damage(s, t, 0)
 	check(s.events == events, "damage 0 on a town that left: no event")
+
+
+# --- D2a: three spirits (Moss: Deep roots, Tide: River reach, Cairn: Aftershock) ---
+
+func _test_spirits() -> void:
+	_sp2_tables()
+	if not _has_spirits():
+		check(false, "D2a: Rules.SPIRITS has tide and cairn (the rest of the D2a rules tests need them; got %s)" % [_rc("SPIRITS")])
+	else:
+		_sp2_new_game()
+		_sp2_playtest()
+		_sp2_save()
+	_sp2_deep_roots()
+	_sp2_protected()
+	_sp2_river_reach()
+	_sp2_aftershock()
+	_sp2_aftershock_chain()
+	_sp2_aftershock_flood()
+	_sp2_aftershock_preview()
+
+
+func _has_spirits() -> bool:
+	var sp: Variant = _rc("SPIRITS")
+	return sp is Dictionary and sp.has("tide") and sp.has("cairn")
+
+
+func _sp2_tables() -> void:
+	check(_rc("RIVER_REACH") == 4, "D2a: RIVER_REACH 4 (got %s)" % [_rc("RIVER_REACH")])
+	check(_rc("AFTERSHOCK_RANGE") == 3, "D2a: AFTERSHOCK_RANGE 3 (got %s)" % [_rc("AFTERSHOCK_RANGE")])
+	check(_rc("AFTERSHOCK_DAMAGE") == 2, "D2a: AFTERSHOCK_DAMAGE 2 (got %s)" % [_rc("AFTERSHOCK_DAMAGE")])
+
+
+# new_game(seed, id): the spirit and its starting powers; Awaken never offers what is owned
+func _sp2_new_game() -> void:
+	for id in SPIRIT_IDS:
+		for sd in 10:
+			var s: GameState = Rules.new_game(sd, id)
+			check(s.spirit == id, "new_game(%d, %s): spirit %s (got %s)" % [sd, id, id, s.spirit])
+			check(s.powers == SPIRIT_STARTS[id], "new_game(%d, %s): powers %s (got %s)" % [sd, id, SPIRIT_STARTS[id], s.powers])
+			var o := _offer(s)
+			check(not o.is_empty() and o.all(func(p): return not p in s.powers), "new_game(%d, %s): the offer %s holds no owned power" % [sd, id, o])
+
+
+func _sp2_playtest() -> void:
+	check(_takes(Game, "start_playtest", 2), "D2a: Game.start_playtest(seed, spirit)")
+	if not _takes(Game, "start_playtest", 2):
+		return
+	var g := Game.new()
+	g.call("start_playtest", 3, "tide")
+	check(g.state.spirit == "tide", "start_playtest(3, \"tide\"): spirit tide (got %s)" % g.state.spirit)
+	for id in Rules.POWERS:
+		check(id in g.state.powers, "start_playtest(3, \"tide\"): owns %s (powers %s)" % [id, g.state.powers])
+
+
+# a Tide game round-trips through a save, spirit and all
+func _sp2_save() -> void:
+	var S := _sv_script()
+	var g := Game.new()
+	g.start(SV_SEED, "tide")
+	for i in 2:
+		check(g.act(_gather()), "tide save fixture: Gather (turn %d)" % g.state.turn)
+		_sv_power(g)
+		check(g.end_turn(), "tide save fixture: End turn")
+	var d: Dictionary = g.call("to_save")
+	check(d.get("spirit") == "tide", "tide save: to_save keeps spirit tide (got %s)" % [d.get("spirit")])
+	var h: Variant = _sv_load(S.call("decode", S.call("encode", d)))
+	check(h != null, "tide save: from_save(decode(encode(to_save()))) is a game")
+	if h != null:
+		check(h.state.spirit == "tide", "tide save: the loaded game's spirit is tide (got %s)" % h.state.spirit)
+		check(h.state.digest() == g.state.digest(), "tide save: same digest after loading")
+
+
+## Town 0 at HOME (MEADOW) with two farms, so it clears next: forests (1, 0) and (-1, 0), meadows
+## (0, 1) and (0, -1) its farms; (1, -1) and (-1, 1) MEADOW (Farm candidates). Root on (1, 0) only.
+func _sp2_roots_map(spirit: String) -> GameState:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): FOREST, Vector2i(-1, 0): FOREST, Vector2i(0, 1): MEADOW,
+		Vector2i(0, -1): MEADOW, Vector2i(1, -1): MEADOW, Vector2i(-1, 1): MEADOW})
+	s.spirit = spirit
+	Rules.new_town(s, HOME)
+	_farm(s, Vector2i(0, 1), 0)
+	_farm(s, Vector2i(0, -1), 0)
+	s.roots[Vector2i(1, 0)] = true
+	return s
+
+
+# Deep roots: settlers can't clear forest Moss is rooted in; Farm is unchanged; other spirits keep the base rule
+func _sp2_deep_roots() -> void:
+	var rooted := Vector2i(1, 0)
+	var free := Vector2i(-1, 0)
+	var m := _sp2_roots_map("moss")
+	var t: Dictionary = m.towns[0]
+	var got: Array = Rules.candidates(m, t, Rules.CLEAR)
+	check(not rooted in got, "Deep roots: candidates(CLEAR) leaves out the rooted forest (got %s)" % [got])
+	check(free in got, "Deep roots: candidates(CLEAR) keeps the unrooted forest (got %s)" % [got])
+	var tide := _sp2_roots_map("tide")
+	got = Rules.candidates(tide, tide.towns[0], Rules.CLEAR)
+	check(got == [free, rooted], "tide: candidates(CLEAR) includes the rooted forest (got %s)" % [got])
+	# FARM: a rooted meadow stays a candidate, the same list for Moss and Tide
+	m.roots[Vector2i(1, -1)] = true
+	tide.roots[Vector2i(1, -1)] = true
+	var mf: Array = Rules.candidates(m, m.towns[0], Rules.FARM)
+	var tf: Array = Rules.candidates(tide, tide.towns[0], Rules.FARM)
+	check(mf == tf and Vector2i(1, -1) in mf, "Deep roots: candidates(FARM) unchanged by roots (moss %s, tide %s)" % [mf, tf])
+	m.roots.erase(Vector2i(1, -1))
+	tide.roots.erase(Vector2i(1, -1))
+	# pick_intent: Moss's rooted forest is never the Clear target (the base rule always picks it)
+	var never := true
+	var always := true
+	for sd in 20:
+		for tn in [1, 4]:
+			m.seed = sd
+			m.turn = tn
+			tide.seed = sd
+			tide.turn = tn
+			var i: Dictionary = Rules.pick_intent(m, m.towns[0])
+			if i.target == rooted:
+				never = false
+			if Rules.pick_intent(tide, tide.towns[0]) != {"kind": Rules.CLEAR, "target": rooted}:
+				always = false
+	check(always, "fixture: under tide the rooted forest is always the Clear target (40 seed/turn pairs)")
+	check(never, "Deep roots: pick_intent never targets the rooted forest (40 seed/turn pairs)")
+	var only := _sp2_roots_map("moss")
+	only.roots[free] = true
+	var clears := []
+	for sd in 10:
+		only.seed = sd
+		var i: Dictionary = Rules.pick_intent(only, only.towns[0])
+		if i.kind == Rules.CLEAR:
+			clears.append(sd)
+	check(clears.is_empty(), "Deep roots: with every forest rooted, no Clear intent (seeds 0-9; Clear on seeds %s)" % [clears])
+
+	# a Clear picked before the hex was rooted fizzles under Moss: root kept, nothing torn
+	for spirit in ["moss", "tide"]:
+		var s := _sp2_roots_map(spirit)
+		s.roots.erase(rooted)
+		s.roots[HOME + Vector2i(-1, 1)] = true  # another root, so the game goes on either way
+		_set_intent(s, 0, Rules.CLEAR, free)
+		s.roots[free] = true  # rooted after the intent was telegraphed (a Spread)
+		Rules.resolve_settlers(s)
+		var fizzled := s.events.any(func(e): return "fizzles" in e)
+		var torn := s.events.any(func(e): return "root torn" in e)
+		if spirit == "moss":
+			check(fizzled, "Deep roots: the Clear onto a newly rooted forest fizzles (events %s)" % [s.events])
+			check(s.roots.has(free), "Deep roots: the root is kept")
+			check(not torn, "Deep roots: no root torn event (events %s)" % [s.events])
+			check(not s.map.improvements.has(free) and s.map.surface[free] == MapData.Surface.NATURAL, "Deep roots: the forest stays untouched")
+		else:
+			check(not fizzled and torn, "tide: the same Clear tears the root (events %s)" % [s.events])
+			check(not s.roots.has(free) and _has_imp(s, free, MapData.Kind.LUMBER_CAMP), "tide: the forest is cleared and the root gone")
+
+
+# protected(s): Moss's rooted forests, sorted (not a rooted meadow); [] for the others
+func _sp2_protected() -> void:
+	var R: Script = Rules
+	check(_takes(R, "protected", 1), "D2a: Rules.protected(s)")
+	if not _takes(R, "protected", 1):
+		return
+	for spirit in SPIRIT_IDS:
+		var s := _sp2_roots_map(spirit)
+		s.roots[Vector2i(-1, 0)] = true
+		s.roots[Vector2i(-1, 1)] = true  # a rooted meadow
+		var got: Variant = R.call("protected", s)
+		var want := [Vector2i(-1, 0), Vector2i(1, 0)] if spirit == "moss" else []
+		check(got is Array and got == want, "protected(%s) is %s (got %s)" % [spirit, want, got])
+
+
+## A row of meadows (0, 0)..(6, 0) and (0, 1)..(2, 1); the only root at (0, 0); river edges on
+## (2, 1) (3 from the root), (4, 0) (4) and (5, 0) (5), each against the sea; none on (3, 0) (3).
+## Ready, spirit `spirit`.
+func _sp2_river_map(spirit: String) -> GameState:
+	var rows := {}
+	for q in 7:
+		rows[Vector2i(q, 0)] = MEADOW
+	for q in 3:
+		rows[Vector2i(q, 1)] = MEADOW
+	var s := _tiny(rows)
+	s.spirit = spirit
+	s.roots[Vector2i(0, 0)] = true
+	for pair in [[Vector2i(2, 1), Vector2i(2, 2)], [Vector2i(4, 0), Vector2i(4, -1)], [Vector2i(5, 0), Vector2i(5, -1)]]:
+		s.map.rivers.edges[Hex.edge_between(pair[0], pair[1])] = 0
+	_g3_ready(s)
+	return s
+
+
+# River reach: Tide's powers reach a river hex up to 4 from a root; Spread and other hexes keep 2
+func _sp2_river_reach() -> void:
+	var s := _sp2_river_map("tide")
+	var r3 := Vector2i(2, 1)
+	var r4 := Vector2i(4, 0)
+	var r5 := Vector2i(5, 0)
+	var dry3 := Vector2i(3, 0)
+	var o := Vector2i.ZERO
+	check(Hex.distance(o, r3) == 3 and Hex.distance(o, r4) == 4 and Hex.distance(o, r5) == 5 and Hex.distance(o, dry3) == 3,
+		"river fixture: distances 3, 4, 5, 3 from the root")
+	check(s.map.rivers.touches(r3) and s.map.rivers.touches(r4) and s.map.rivers.touches(r5) and not s.map.rivers.touches(dry3),
+		"river fixture: rivers touch (2, 1), (4, 0), (5, 0), not (3, 0)")
+	var why := Rules.legal(s, _pw("flood", r4))
+	check(why == "", "River reach: Flood on a river hex 4 from the root is legal (got '%s')" % why)
+	why = Rules.legal(s, _pw("flood", r3))
+	check(why == "", "River reach: Flood on a river hex 3 from the root is legal (got '%s')" % why)
+	why = Rules.legal(s, _pw("flood", r5))
+	check("within 4" in why, "River reach: Flood on a river hex 5 from the root is refused 'within 4' (got '%s')" % why)
+	why = Rules.legal(s, _pw("tremor", dry3))
+	check("within 2" in why, "River reach: a target 3 away with no river is refused 'within 2' (got '%s')" % why)
+	var g := s.clone()
+	g.phase = GameState.Phase.GROWTH
+	why = Rules.legal(g, _spread(r3))
+	check(why != "", "River reach: Spread onto a river hex 3 away is still refused (got '%s')" % why)
+	var m := _sp2_river_map("moss")
+	why = Rules.legal(m, _pw("flood", r3))
+	check("within 2" in why, "moss: Flood on a river hex 3 away is refused 'within 2' (got '%s')" % why)
+	var c := _sp2_river_map("cairn")
+	why = Rules.legal(c, _pw("flood", r3))
+	check("within 2" in why, "cairn: Flood on a river hex 3 away is refused 'within 2' (got '%s')" % why)
+
+
+## Meadows (-4, 0)..(10, 0) and (3, -1), the only root at (3, -1). Towns at `homes` (ids in order)
+## with the given resolves. Ready (phase POWERS, energy 10, every power), spirit `spirit`.
+func _sp2_shock_map(spirit: String, homes: Array, resolves: Array) -> GameState:
+	var rows := {Vector2i(3, -1): MEADOW}
+	for q in range(-4, 11):
+		rows[Vector2i(q, 0)] = MEADOW
+	var s := _tiny(rows)
+	s.spirit = spirit
+	s.roots[Vector2i(3, -1)] = true
+	for i in homes.size():
+		Rules.new_town(s, homes[i])
+		s.towns[i]["resolve"] = resolves[i]
+	_g3_ready(s)
+	return s
+
+
+func _count(events: Array, e: String) -> int:
+	return events.filter(func(x): return x == e).size()
+
+
+# one town leaves: every live town within 3 loses 2 and is hit; a town 4 away is untouched
+func _sp2_aftershock() -> void:
+	var homes := [Vector2i(3, 0), Vector2i(6, 0), Vector2i(7, 0)]  # B 3 from A, C 4 from A
+	var s := _sp2_shock_map("cairn", homes, [2, 5, 5])
+	check(Rules.legal(s, _pw("tremor", homes[0])) == "", "aftershock fixture: Tremor on town 0 is legal")
+	Rules.apply(s, _pw("tremor", homes[0]))
+	check(not s.towns[0].alive, "aftershock fixture: town 0 leaves")
+	check(s.towns[1].resolve == 3 and s.towns[1].hit, "Aftershock: town 1 (3 away) loses 2 and is hit (resolve %d, hit %s)" % [s.towns[1].resolve, s.towns[1].hit])
+	var hit := s.events.find("aftershock hits town 1")
+	var res := s.events.find("town 1 resolve 3")
+	check(hit != -1 and res != -1 and hit < res, "Aftershock: 'aftershock hits town 1' comes before 'town 1 resolve 3' (events %s)" % [s.events])
+	check(hit > s.events.find("town 0 leaves"), "Aftershock: after 'town 0 leaves' (events %s)" % [s.events])
+	check(s.towns[2].resolve == 5 and not s.towns[2].hit and s.towns[2].alive, "Aftershock: town 2 (4 away) is untouched (%s)" % [s.towns[2]])
+	check(not s.events.any(func(e): return e == "aftershock hits town 2"), "Aftershock: no event for town 2")
+	# other spirits: the same play shakes nothing
+	for spirit in ["moss", "tide"]:
+		var o := _sp2_shock_map(spirit, homes, [2, 5, 5])
+		Rules.apply(o, _pw("tremor", homes[0]))
+		check(not o.towns[0].alive, "%s fixture: town 0 leaves" % spirit)
+		check(not o.events.any(func(e): return "aftershock" in e), "%s: no aftershock event (events %s)" % [spirit, o.events])
+		check(o.towns[1].resolve == 5 and not o.towns[1].hit, "%s: town 1 keeps its resolve and isn't hit (%s)" % [spirit, o.towns[1]])
+
+
+# a chain, breadth-first: A's shock hits B and C (both leave) before B's shock hits D; each leaves once
+func _sp2_aftershock_chain() -> void:
+	# A (3, 0); B (1, 0) and C (5, 0) 2 from A; D (-2, 0) 3 from B, 5 from A, 7 from C
+	var homes := [Vector2i(3, 0), Vector2i(1, 0), Vector2i(5, 0), Vector2i(-2, 0)]
+	var s := _sp2_shock_map("cairn", homes, [2, 2, 2, 5])
+	Rules.apply(s, _pw("tremor", homes[0]))
+	var hits := s.events.filter(func(e): return e.begins_with("aftershock hits"))
+	check(hits == ["aftershock hits town 1", "aftershock hits town 2", "aftershock hits town 3"],
+		"Aftershock chain: breadth-first, A's shock hits 1 and 2 before B's hits 3 (got %s)" % [hits])
+	for i in 3:
+		check(not s.towns[i].alive, "Aftershock chain: town %d leaves" % i)
+		check(_count(s.events, "town %d leaves" % i) == 1, "Aftershock chain: town %d leaves once (events %s)" % [i, s.events])
+	check(s.towns[3].alive and s.towns[3].resolve == 3 and s.towns[3].hit, "Aftershock chain: town 3 (3 from B) loses 2 once (%s)" % [s.towns[3]])
+	check(_count(s.events, "aftershock hits town 3") == 1, "Aftershock chain: town 3 is hit once")
+	for spirit in ["moss", "tide"]:
+		var o := _sp2_shock_map(spirit, homes, [2, 2, 2, 5])
+		Rules.apply(o, _pw("tremor", homes[0]))
+		check(o.towns.slice(1).all(func(t): return t.alive and t.resolve == (5 if t.id == 3 else 2) and not t.hit),
+			"%s: no chain, only town 0 leaves (%s)" % [spirit, o.towns])
+
+
+# Flood hitting two towns: the first victim's shock kills the second; Flood's own damage then skips it
+func _sp2_aftershock_flood() -> void:
+	var rows := {Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(-1, 0): MEADOW,
+		Vector2i(-1, 1): MEADOW, Vector2i(1, -1): FOREST}
+	for spirit in ["cairn", "moss"]:
+		var s := _tiny(rows)
+		s.spirit = spirit
+		s.roots[Vector2i(0, 0)] = true
+		Rules.new_town(s, Vector2i(2, 0))  # town 0: farm (1, 0)
+		Rules.new_town(s, Vector2i(-1, 1))  # town 1: farm (-1, 0); its home 3 from town 0's
+		for t in s.towns:
+			t["resolve"] = 2
+		_farm(s, Vector2i(1, 0), 0)
+		_farm(s, Vector2i(-1, 0), 1)
+		s.map.rivers.edges[Hex.edge_between(Vector2i(0, 0), Vector2i(1, -1))] = 0
+		_g3_ready(s)
+		check(Rules.legal(s, _pw("flood", Vector2i(0, 0))) == "", "flood shock fixture (%s): Flood legal" % spirit)
+		Rules.apply(s, _pw("flood", Vector2i(0, 0)))
+		check(not s.towns[0].alive and not s.towns[1].alive, "flood shock (%s): both towns leave" % spirit)
+		check(_count(s.events, "town 1 leaves") == 1 and _count(s.events, "town 0 leaves") == 1, "flood shock (%s): each leaves once (events %s)" % [spirit, s.events])
+		if spirit == "cairn":
+			check(_count(s.events, "aftershock hits town 1") == 1, "Aftershock + Flood: town 0's shock hits town 1 (events %s)" % [s.events])
+			check(_count(s.events, "town 1 resolve 0") == 1, "Aftershock + Flood: town 1 loses resolve once, from the shock (events %s)" % [s.events])
+			var hit := s.events.find("aftershock hits town 1")
+			check(hit != -1 and hit < s.events.find("town 1 leaves"), "Aftershock + Flood: the shock comes before town 1 leaves (events %s)" % [s.events])
+		else:
+			check(not s.events.any(func(e): return "aftershock" in e), "moss Flood: no aftershock (events %s)" % [s.events])
+
+
+# the preview after a Cairn play equals the outcome
+func _sp2_aftershock_preview() -> void:
+	var homes := [Vector2i(3, 0), Vector2i(6, 0), Vector2i(7, 0)]
+	var s := _sp2_shock_map("cairn", homes, [2, 2, 5])
+	var g: Game = _g3_game(s)
+	check(g.state.spirit == "cairn", "preview fixture: the Game plays cairn")
+	check(g.act(_pw("tremor", homes[0])), "preview fixture: Tremor plays (%s)" % g.refusal)
+	check(not g.state.towns[1].alive and g.state.towns[2].resolve == 3, "preview fixture: the shock chained (towns %s)" % [g.state.towns])
+	var p: int = g.preview().digest()
+	check(g.end_turn(), "preview fixture: End turn")
+	check(g.state.digest() == p, "Aftershock: preview == outcome after a Cairn play")

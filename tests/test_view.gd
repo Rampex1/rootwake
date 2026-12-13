@@ -13,6 +13,7 @@ const T = Island.T
 
 var fails := 0
 var _offer_missing := false
+var _begin_missing := false  # D2a: Menu.begin is missing (reported once)
 
 
 func check(ok: bool, msg: String) -> void:
@@ -243,6 +244,9 @@ func _finish(board) -> void:
 	await _test_cast(board)
 	await _test_realfx(board)
 	await _test_linger_view(board)
+	await _test_spirits_view(board)
+	await _test_menu_select()
+	await _test_spirit_main()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -2095,6 +2099,17 @@ func _menu_main_click(main) -> void:
 	check(main._selected == null, "a left click on the board while the main menu is open doesn't select (got %s)" % [main._selected])
 
 
+## D2a: New game opens the spirit select panel; this presses Begin on it (menu.begin(spirit)).
+## Reports a missing begin signal once.
+func _sel_begin(main, spirit := "moss") -> void:
+	var menu: Variant = main.get("menu")
+	if menu is Node and menu.has_signal("begin"):
+		menu.emit_signal("begin", spirit)
+	elif not _begin_missing:
+		_begin_missing = true
+		check(false, "D2a: Menu has signal begin(spirit) (main's New game flow presses Begin)")
+
+
 func _test_menu_main() -> void:
 	DirAccess.remove_absolute(MENU_SAVE)
 	var main = load("res://main.tscn").instantiate()
@@ -2127,8 +2142,9 @@ func _menu_main_flow(main, menu: Variant, sd: int) -> void:
 	var gather := {"type": "growth", "option": "gather"}
 	check(menu.main_visible(), "launch: the main menu is shown")
 
-	# New game -> a game on the current seed; a play autosaves it
+	# New game -> the spirit select panel; Begin -> a game on the current seed; a play autosaves it
 	main._new_game()
+	_sel_begin(main)
 	await process_frame
 	check(main.game != null and main.game.get("playtest") == false and main.game.state.seed == sd, "New game: a normal game on main._seed (%d)" % sd)
 	check(not menu.main_visible() and not menu.pause_visible(), "New game: the menu is hidden")
@@ -2184,6 +2200,7 @@ func _menu_main_flow(main, menu: Variant, sd: int) -> void:
 
 	# game over deletes the save
 	main._new_game()
+	_sel_begin(main)
 	await process_frame
 	main._play(gather)
 	check(FileAccess.file_exists(MENU_SAVE), "game-over fixture: a save exists")
@@ -2214,11 +2231,13 @@ func _test_menu_review() -> void:
 	main._speed = HudR.SPEEDS.size() - 1
 	var gather := {"type": "growth", "option": "gather"}
 	main._new_game()
+	_sel_begin(main)
 	main._play(gather)
 	var text := FileAccess.get_file_as_string(MENU_SAVE)
 	check(text != "", "review: a play saves")
 	main._to_menu()
 	main._new_game()
+	_sel_begin(main)
 	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "review: New game leaves the save alone until its first move")
 	main._key(KEY_R)  # a new game on a new island, still no move
 	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "review: R leaves the save alone until a move")
@@ -2226,6 +2245,7 @@ func _test_menu_review() -> void:
 	main._play(gather)
 	check(FileAccess.get_file_as_string(MENU_SAVE) == text, "review: after F9 the game no longer autosaves")
 	main._new_game()
+	_sel_begin(main)
 	main._play(gather)
 	check(FileAccess.get_file_as_string(MENU_SAVE) != text, "review: a new game after F9 saves again")
 	# the Menu button during the settlers' turn
@@ -3533,5 +3553,299 @@ func _test_picker_main() -> void:
 		main.menu.hide_all()
 		await _ce_settle()
 	main._speed = 0
+	main.queue_free()
+	await process_frame
+
+
+# --- D2a: three spirits (the trait in the status panel, Aftershock's effect and sound, Moss's
+# protected-forest rings, the spirit select panel, main's New game flow) ---
+
+const D2A_SPIRITS := ["moss", "tide", "cairn"]
+const D2A_ROW := ["name", "epithet", "trait", "text", "plays"]
+
+
+## A hand-built map (rows inside an OCEAN ring, all NATURAL, no rivers) in a state on turn 1 with
+## no roots, towns or landings, every wave past (as test_rules' _tiny).
+func _d2a_tiny(rows: Dictionary) -> GameState:
+	var m := MapData.new()
+	m.seed = 1
+	m.terrain = rows.duplicate()
+	for c in rows:
+		for n in Hex.neighbors(c):
+			if not rows.has(n):
+				m.terrain[n] = T.OCEAN
+	m.radius = 0
+	for c in m.terrain:
+		m.radius = maxi(m.radius, Hex.distance(c, Vector2i.ZERO))
+		m.surface[c] = MapData.Surface.NATURAL
+	m.rivers = MapData.RiverData.new()
+	var s := GameState.new()
+	s.seed = 1
+	s.map = m
+	s.turn = 1
+	s.next_wave = Rules.WAVES.size()
+	return s
+
+
+func _d2a_has_spirits() -> bool:
+	var sp: Variant = (Rules as Script).get_script_constant_map().get("SPIRITS")
+	return sp is Dictionary and sp.has("tide") and sp.has("cairn")
+
+
+func _test_spirits_view(board) -> void:
+	_d2a_hud_table()
+	_d2a_status()
+	_d2a_plan()
+	_d2a_sound()
+	_d2a_markers(board)
+	await _d2a_play(board)
+
+
+# Hud.SPIRITS: a row per Rules.SPIRITS key with name, epithet, trait, text, plays; the text's
+# placeholders take the Rules consts
+func _d2a_hud_table() -> void:
+	var tab: Variant = (HudR as Script).get_script_constant_map().get("SPIRITS")
+	check(tab is Dictionary, "D2a: Hud.SPIRITS is a Dictionary (got %s)" % [tab])
+	if not tab is Dictionary:
+		return
+	var rs: Variant = (Rules as Script).get_script_constant_map().get("SPIRITS")
+	var want: Array = rs.keys() if rs is Dictionary else []
+	check(tab.keys() == want, "Hud.SPIRITS has one row per Rules.SPIRITS key (got %s, want %s)" % [tab.keys(), want])
+	for id in tab:
+		var row: Variant = tab[id]
+		for k in D2A_ROW:
+			check(row is Dictionary and row.get(k) is String and row.get(k) != "", "Hud.SPIRITS.%s.%s is a non-empty String (got %s)" % [id, k, row.get(k) if row is Dictionary else row])
+	var consts: Dictionary = (Rules as Script).get_script_constant_map()
+	var fill := {"range": consts.get("AFTERSHOCK_RANGE"), "damage": consts.get("AFTERSHOCK_DAMAGE"), "reach": consts.get("RIVER_REACH")}
+	var tide: String = str(tab.get("tide", {}).get("text", "")).format(fill)
+	var cairn: String = str(tab.get("cairn", {}).get("text", "")).format(fill)
+	check("4" in tide and not "{" in tide, "Hud.SPIRITS.tide.text, filled, names reach 4 (got '%s')" % tide)
+	check("3" in cairn and "2" in cairn and not "{" in cairn, "Hud.SPIRITS.cairn.text, filled, names range 3 and damage 2 (got '%s')" % cairn)
+
+
+# the status panel names the trait
+func _d2a_status() -> void:
+	var traits := {"moss": "Deep roots", "tide": "River reach", "cairn": "Aftershock"}
+	for id in traits:
+		if id != "moss" and not _d2a_has_spirits():
+			check(false, "D2a status: Rules.SPIRITS has %s" % id)
+			continue
+		var g := Game.new()
+		g.start(7, id)
+		var hud: Variant = HudR.new()
+		hud.show_game(g)
+		var text: String = hud._status.text
+		check(traits[id] in text, "status panel of a %s game says '%s' (got %s)" % [id, traits[id], text.left(160).replace("\n", " | ")])
+		hud.free()
+
+
+## Meadows (0, 0)..(7, 0) and (2, -1), the root on (2, -1); town 0 at (2, 0) with resolve 2,
+## town 1 at (5, 0) (3 away) with resolve 5. Phase POWERS, Tremor owned, energy 10.
+func _d2a_shock_state(spirit: String) -> GameState:
+	var rows := {Vector2i(2, -1): T.MEADOW}
+	for q in 8:
+		rows[Vector2i(q, 0)] = T.MEADOW
+	var s := _d2a_tiny(rows)
+	s.spirit = spirit
+	s.roots[Vector2i(2, -1)] = true
+	Rules.new_town(s, Vector2i(2, 0))
+	Rules.new_town(s, Vector2i(5, 0))
+	s.towns[0]["resolve"] = 2
+	s.phase = GameState.Phase.POWERS
+	s.energy = 10
+	s.powers.assign(["tremor"])
+	return s
+
+
+# plan(): a Cairn Tremor that breaks a town lists an "aftershock" at the neighbour's home; Moss doesn't
+func _d2a_plan() -> void:
+	var E: Variant = load(CE_PATH)
+	var a := {"type": "power", "id": "tremor", "target": Vector2i(2, 0)}
+	for spirit in ["cairn", "moss"]:
+		var s := _d2a_shock_state(spirit)
+		var before := s.clone()
+		check(Rules.legal(s, a) == "", "aftershock plan fixture (%s): Tremor legal" % spirit)
+		Rules.apply(s, a)
+		var shocks: Array = E.plan(before, s, a).filter(func(e): return e.get("kind") == "aftershock")
+		if spirit == "cairn":
+			check(shocks.size() == 1 and shocks[0].get("hex") == Vector2i(5, 0), "plan: a Cairn Tremor breaking town 0 lists one aftershock at town 1's home (5, 0) (got %s)" % [shocks])
+		else:
+			check(shocks.is_empty(), "plan: the same Tremor under moss lists no aftershock (got %s)" % [shocks])
+
+
+func _d2a_sound() -> void:
+	var S: Variant = load(SND_PATH)
+	var e := {"kind": "aftershock", "hex": Vector2i.ZERO, "hexes": [], "text": "", "color": Color.WHITE}
+	var got: String = S.for_effect(e)
+	check(got == "aftershock", "for_effect aftershock -> aftershock (got '%s')" % got)
+	var cues := _snd_cues(S)
+	var files: Variant = cues.get("aftershock")
+	check(files is Array and not files.is_empty(), "Sound.CUES has aftershock (got %s)" % [files])
+	if files is Array:
+		for f in files:
+			check(f is String and ResourceLoader.exists(f), "Sound.CUES.aftershock: %s exists" % [f])
+
+
+# markers: a "protected" ring per Moss rooted forest; none for Tide
+func _d2a_markers(board) -> void:
+	var s: GameState = Rules.new_game(7)
+	var keys: Array = s.map.terrain.keys()
+	keys.sort()
+	var added := 0
+	for c in keys:
+		if added < 2 and s.map.terrain[c] == T.FOREST and not s.roots.has(c) and not s.map.improvements.has(c):
+			s.roots[c] = true
+			added += 1
+	for c in keys:
+		if s.map.terrain[c] == T.MEADOW and not s.roots.has(c):
+			s.roots[c] = true  # a rooted meadow: not protected
+			break
+	var want := s.roots.keys().filter(func(c): return s.map.terrain[c] == T.FOREST).size()
+	check(added == 2 and want >= 2, "markers fixture: rooted forests on seed 7 (%d)" % want)
+	var R: Script = Rules
+	if R.get_script_method_list().any(func(f): return f.name == "protected"):
+		check(R.call("protected", s).size() == want, "markers fixture: Rules.protected agrees (%d)" % want)
+	var mv = MarkerView.new()
+	mv.show_state(s, null, board.terrain)
+	var n: int = mv.get_children().filter(func(c): return c.get_meta("part", "") == "protected").size()
+	check(n == want, "show_state (moss): one 'protected' part per rooted forest (%d, got %d)" % [want, n])
+	var t := s.clone()
+	t.spirit = "tide"
+	mv.show_state(t, null, board.terrain)
+	n = mv.get_children().filter(func(c): return c.get_meta("part", "") == "protected").size()
+	check(n == 0, "show_state (tide): no 'protected' parts (got %d)" % n)
+	mv.free()
+
+
+# play(): an aftershock adds parts that free themselves within 2.5 s
+func _d2a_play(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		await _ce_settle()
+		var e := {"kind": "aftershock", "hex": Vector2i(0, 0), "hexes": [], "text": "", "color": Color("ffb347")}
+		fx.play(e, board.terrain, false)
+		var parts: Array = fx.get_children().filter(func(c): return c.get_meta("part", "") != "")
+		check(not parts.is_empty(), "play aftershock: adds parts tagged 'part' (%d children)" % fx.get_child_count())
+		_cast_step(2.6, 0.05)
+		await process_frame
+		await process_frame
+		check(fx.get_child_count() == 0, "play aftershock: nothing left 2.6 s after the play (%d children)" % fx.get_child_count())
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+func _d2a_rects(n: Node, out: Array) -> Array:
+	for c in n.get_children():
+		if c is TextureRect:
+			out.append(c)
+		_d2a_rects(c, out)
+	return out
+
+
+# the select panel: a card per spirit with its portrait; a click selects; Begin emits begin(spirit); Back
+func _test_menu_select() -> void:
+	var menu: Variant = load(MENU_PATH).new()
+	root.add_child(menu)
+	await process_frame
+	var ok := true
+	for f in ["show_select", "select_visible"]:
+		if not menu.has_method(f):
+			check(false, "D2a: Menu.%s exists" % f)
+			ok = false
+	if not menu.has_signal("begin"):
+		check(false, "D2a: Menu has signal begin(spirit)")
+		ok = false
+	for b in ["begin_button", "back_button"]:
+		if not menu.get(b) is Button:
+			check(false, "D2a: Menu.%s is a Button" % b)
+			ok = false
+	if not menu.get("spirit_cards") is Dictionary:
+		check(false, "D2a: Menu.spirit_cards is a Dictionary (spirit id -> Button)")
+		ok = false
+	if ok:
+		menu.show_select("tide")
+		check(menu.select_visible(), "show_select(tide): the select panel is visible")
+		check(not menu.main_visible() and not menu.pause_visible(), "show_select(tide): the main and pause panels are hidden")
+		check(menu.get("selected") == "tide", "show_select(tide): tide is selected (got %s)" % [menu.get("selected")])
+		var cards: Dictionary = menu.spirit_cards
+		var ids: Array = cards.keys()
+		ids.sort()
+		var want := D2A_SPIRITS.duplicate()
+		want.sort()
+		check(ids == want, "the select panel has a card per spirit (got %s)" % [ids])
+		for id in cards:
+			check(cards[id] is Button, "spirit card %s is a Button" % id)
+			if not cards[id] is Node:
+				continue
+			var tex: Texture2D = load("res://assets/spirits/%s.png" % id)
+			var rects := _d2a_rects(cards[id], [])
+			check(rects.any(func(r): return r.texture == tex), "spirit card %s shows its portrait assets/spirits/%s.png (%d TextureRects)" % [id, id, rects.size()])
+		if cards.get("cairn") is Button:
+			cards.cairn.pressed.emit()
+			check(menu.get("selected") == "cairn", "pressing Cairn's card selects cairn (got %s)" % [menu.get("selected")])
+		var got := []
+		menu.connect("begin", func(sp): got.append(sp))
+		menu.begin_button.pressed.emit()
+		check(got == ["cairn"], "Begin emits begin(\"cairn\") once (got %s)" % [got])
+		menu.back_button.pressed.emit()
+		check(menu.main_visible() and not menu.select_visible(), "Back shows the main menu (main %s, select %s)" % [menu.main_visible(), menu.select_visible()])
+	menu.queue_free()
+	await process_frame
+
+
+# main: New game opens the select panel; Begin starts that spirit and remembers it; N keeps it; Esc
+# on the panel goes back; headless runs start on Moss whatever settings.cfg says
+func _test_spirit_main() -> void:
+	var orig := ConfigFile.new()
+	var had_file := orig.load(SND_SETTINGS) == OK
+	var pre := ConfigFile.new()
+	pre.load(SND_SETTINGS)
+	pre.set_value("game", "spirit", "tide")
+	pre.save(SND_SETTINGS)
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._speed = HudR.SPEEDS.size() - 1  # Instant
+	check(main.get("_spirit") == "moss", "headless: main._spirit is moss though settings.cfg says tide (got %s)" % [main.get("_spirit")])
+	var menu: Variant = main.menu
+	var ok: bool = menu.has_method("show_select") and menu.has_method("select_visible") and menu.has_signal("begin")
+	check(ok, "D2a main: the Menu has show_select, select_visible and begin")
+	if ok:
+		check(main.game == null, "spirit main fixture: no game at launch")
+		main._new_game()
+		await process_frame
+		check(menu.select_visible(), "New game opens the select panel")
+		check(main.game == null, "New game starts no game before Begin")
+		menu.emit_signal("begin", "tide")
+		await process_frame
+		check(main.game != null and main.game.state.spirit == "tide", "begin(tide) starts a Tide game (spirit %s)" % [main.game.state.spirit if main.game != null else null])
+		check(not menu.main_visible() and not menu.pause_visible() and not menu.select_visible(), "begin(tide): every menu is hidden")
+		var cf := ConfigFile.new()
+		check(cf.load(SND_SETTINGS) == OK and cf.get_value("game", "spirit", "") == "tide", "begin(tide) saves [game] spirit=tide (got %s)" % [cf.get_value("game", "spirit", null)])
+		if main.game != null:
+			var first: Variant = main.game
+			main._key(KEY_N)
+			await process_frame
+			check(main.game != null and main.game != first and main.game.state.spirit == "tide", "N then starts a new Tide game (spirit %s)" % [main.game.state.spirit if main.game != null else null])
+		main._to_menu()
+		await process_frame
+		main._new_game()
+		await process_frame
+		check(menu.select_visible() and menu.get("selected") == "tide", "New game again: the panel opens on the last spirit, tide (got %s)" % [menu.get("selected")])
+		var esc := InputEventKey.new()
+		esc.keycode = KEY_ESCAPE
+		esc.pressed = true
+		main._unhandled_input(esc)
+		check(menu.main_visible() and not menu.select_visible(), "Esc on the select panel returns to the main menu (main %s, select %s)" % [menu.main_visible(), menu.select_visible()])
+	if had_file:
+		orig.save(SND_SETTINGS)
+	elif FileAccess.file_exists(SND_SETTINGS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SND_SETTINGS))
 	main.queue_free()
 	await process_frame

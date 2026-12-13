@@ -1,5 +1,6 @@
 extends SceneTree
-## Run: godot --headless --path . --script res://tests/test_bots.gd
+## Run: godot --headless --path . --script res://tests/test_bots.gd [-- --spirit=ID] (default moss);
+## tests/bots.sh runs every spirit in parallel and checks the loss reasons over all of them.
 ## Three bots play whole games on seeds 0-99 through Game; checks the balance targets of
 ## research/design/rules-engine.md §8 and prints the numbers G4 tunes against, plus per-power
 ## statistics (offered when the bot awakened, picked, used per game) and the wall time.
@@ -23,6 +24,8 @@ var _ms := []  # avg end_turn + preview per bot
 var _random_ended_early := 0
 var _powers := {}  # bot -> {power id -> {offered, picked, used}} over its first play of every seed
 var _tally := false  # the game being played counts towards _powers
+var spirit := "moss"  # --spirit=ID: every game is played with this spirit
+static var _river_reach := -1  # Rules.RIVER_REACH (read by name, so this file parses before it exists)
 
 
 func check(ok: bool, msg: String) -> void:
@@ -33,23 +36,42 @@ func check(ok: bool, msg: String) -> void:
 
 func _init() -> void:
 	var t0 := Time.get_ticks_msec()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--spirit="):
+			spirit = a.trim_prefix("--spirit=")
+	print("spirit: %s" % spirit)
 	var R: Script = Rules
 	check(R.has_method("offer"), "Rules.offer(s) exists")
 	var reasons := {}
+	if not Rules.SPIRITS.has(spirit):
+		check(false, "--spirit=%s is a Rules.SPIRITS key (%s)" % [spirit, Rules.SPIRITS.keys()])
+		_finish(reasons)
+		return
 	var stats := {}
 	for bot in BOTS:
 		stats[bot] = _run_bot(bot, reasons)
-	for r in ["scarred", "roots", "outlasted"]:
-		check(reasons.get(r, 0) > 0, "every loss reason occurs across the runs: %s (%s)" % [r, reasons])
-	check(stats.random.wins * 100 < 5 * SEEDS, "random wins < 5%% (%d of %d)" % [stats.random.wins, SEEDS])
-	check(stats.greedy.wins * 100 >= 20 * SEEDS and stats.greedy.wins * 100 <= 80 * SEEDS,
-		"greedy wins 20-80%% (%d of %d)" % [stats.greedy.wins, SEEDS])
-	check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "greedy median winning turn >= 10 (%s)" % stats.greedy.win_turn)
+	if spirit == "moss":
+		check(stats.random.wins * 100 < 5 * SEEDS, "random wins < 5%% (%d of %d)" % [stats.random.wins, SEEDS])
+		check(stats.greedy.wins * 100 >= 20 * SEEDS and stats.greedy.wins * 100 <= 80 * SEEDS,
+			"greedy wins 20-80%% (%d of %d)" % [stats.greedy.wins, SEEDS])
+		check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "greedy median winning turn >= 10 (%s)" % stats.greedy.win_turn)
+	else:  # loose bounds until the other spirits are tuned
+		check(stats.random.wins * 100 < 10 * SEEDS, "%s: random wins < 10%% (%d of %d)" % [spirit, stats.random.wins, SEEDS])
+		check(stats.greedy.wins >= 1, "%s: greedy wins at least once (%d of %d)" % [spirit, stats.greedy.wins, SEEDS])
 	for i in BOTS.size():
 		check(_ms[i] < 2.0, "%s: end_turn + preview < 2 ms (%.3f)" % [BOTS[i], _ms[i]])
 	_check_actions_complete()
 	_check_power_stats()
 	print("wall time: %.1f s (budget 60 s; printed, not checked)" % ((Time.get_ticks_msec() - t0) / 1000.0))
+	_finish(reasons)
+
+
+## The summary line tests/bots.sh reads (every loss reason that occurred, over every bot), then the
+## failure count; exits.
+func _finish(reasons: Dictionary) -> void:
+	var seen: Array = reasons.keys().filter(func(k): return reasons[k] > 0)
+	seen.sort()
+	print("BOTS spirit=%s fails=%d reasons=%s" % [spirit, fails, ",".join(seen)])
 	print("bot tests: %d failure(s)" % fails)
 	quit(1 if fails > 0 else 0)
 
@@ -111,7 +133,7 @@ func _run_bot(bot: String, reasons: Dictionary) -> Dictionary:
 ## One game: {over, turn, result, reason, digest, moved, landed}.
 func _play(bot: String, sd: int) -> Dictionary:
 	var g: Game = Game.new()
-	g.start(sd)
+	g.start(sd, spirit)
 	var moved := 0
 	var landed := 0
 	var n := 0
@@ -263,6 +285,10 @@ static func actions(s: GameState) -> Array:
 	var reach: int = Rules.SPREAD_REACH
 	for id in Rules.POWERS:
 		reach = maxi(reach, Rules.POWERS[id].get("reach", 0))
+	if s.spirit == "tide":  # River reach: powers reach farther along rivers (not for the others: slower)
+		if _river_reach < 0:
+			_river_reach = (Rules as Script).get_script_constant_map().get("RIVER_REACH", 4)
+		reach = maxi(reach, _river_reach)
 	for r in s.roots:
 		for c in _disc(r, reach):
 			near[c] = true
@@ -341,7 +367,7 @@ func _check_actions_complete() -> void:
 	var states := 0
 	for sd in 5:
 		var g: Game = Game.new()
-		g.start(sd)
+		g.start(sd, spirit)
 		while g.state.phase != GameState.Phase.OVER and states < 200:
 			for step in 4:
 				states += 1
