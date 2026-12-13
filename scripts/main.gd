@@ -53,6 +53,8 @@ const DEBUG_FLAGS := ["--game=", "--shot=", "--perf="]  # these skip the menu
 var _music := 0.6  # volume levels, linear 0..1
 var _sfx := 0.8
 var _muted := false
+var _saved_spirit := "moss"  # settings.cfg: the spirit last begun
+var _spirit := "moss"  # the spirit New game offers first and R / N / P start with (debug and headless runs: Moss or --spirit)
 var _armed := ""  # the card waiting for a target hex ("" for none)
 var _right_from := Vector2.ZERO  # where the right button went down (a click, not a drag, cancels)
 var _speed := 0  # Hud.SPEEDS index: 1×, 2×, Instant
@@ -84,6 +86,7 @@ func _ready() -> void:
 	add_child(menu)
 	menu.cue.connect(sound.cue)
 	menu.new_game.connect(_new_game)
+	menu.begin.connect(_begin_spirit)
 	menu.load_game.connect(_load_game)
 	menu.playtest.connect(_playtest)
 	menu.quit.connect(func(): get_tree().quit())
@@ -103,6 +106,12 @@ func _ready() -> void:
 		_music = clampf(float(cf.get_value("audio", "music", _music)), 0.0, 1.0)
 		_sfx = clampf(float(cf.get_value("audio", "sfx", _sfx)), 0.0, 1.0)
 		_muted = bool(cf.get_value("audio", "muted", false))
+		var sp: Variant = cf.get_value("game", "spirit", "moss")
+		_saved_spirit = sp if sp is String and Rules.SPIRITS.has(sp) else "moss"
+	_spirit = "moss" if debug or DisplayServer.get_name() == "headless" else _saved_spirit  # screenshots and tests don't depend on the last click
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--spirit=") and Rules.SPIRITS.has(a.trim_prefix("--spirit=")):
+			_spirit = a.trim_prefix("--spirit=")
 	hud.show_settings(_speed, _reduced)
 	hud.show_levels(_music, _sfx)
 	sound.set_levels(_music, _sfx, _muted)
@@ -114,7 +123,9 @@ func _ready() -> void:
 		_show_menu()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--game="):
-			_start_game(a.trim_prefix("--game=").to_int())
+			_start_game(a.trim_prefix("--game=").to_int(), false, _spirit)
+		if a == "--select":
+			_new_game()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--auto=") and game != null:
 			for i in a.trim_prefix("--auto=").to_int():  # instant: no flights or effects
@@ -181,12 +192,12 @@ func _generate(seed: int) -> void:
 
 ## Game mode: a new game on `seed`; the board shows its map (one full build). `playtest`: a
 ## prepared mid-game position where every card can be tried (Game.start_playtest).
-func _start_game(seed: int, playtest := false) -> void:
+func _start_game(seed: int, playtest := false, spirit := "moss") -> void:
 	var g := Game.new()
 	if playtest:
-		g.start_playtest(seed)
+		g.start_playtest(seed, spirit)
 	else:
-		g.start(seed)
+		g.start(seed, spirit)
 	_begin(g)
 	if playtest:
 		rig.focus(Hex.to_world(game.playtest_focus), PLAYTEST_ZOOM)  # the town every power can reach
@@ -391,6 +402,7 @@ func _save_settings() -> void:
 	cf.set_value("audio", "music", _music)
 	cf.set_value("audio", "sfx", _sfx)
 	cf.set_value("audio", "muted", _muted)
+	cf.set_value("game", "spirit", _saved_spirit)
 	cf.save(SETTINGS)
 
 
@@ -404,12 +416,21 @@ func _undo() -> void:
 	_after()
 
 
+## New game: choose a spirit first (Begin starts it).
 func _new_game() -> void:
-	_start_game(_seed)
+	menu.show_select(_spirit)
+
+
+func _begin_spirit(spirit: String) -> void:
+	_spirit = spirit
+	if spirit != _saved_spirit:  # only a new choice writes settings.cfg
+		_saved_spirit = spirit
+		_save_settings()
+	_start_game(_seed, false, spirit)
 
 
 func _playtest() -> void:
-	_start_game(_seed, true)
+	_start_game(_seed, true, _spirit)
 
 
 func _has_save() -> bool:
@@ -485,7 +506,7 @@ func _saving() -> bool:
 
 
 func _process(dt: float) -> void:
-	if menu.main_visible():
+	if menu.main_visible() or menu.select_visible():
 		rig.turn(MENU_SPIN * dt)
 
 
@@ -571,11 +592,13 @@ func _perf(budget_ms: float) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
-	if menu.main_visible() or menu.pause_visible():  # the board takes no clicks under a menu
+	if menu.main_visible() or menu.pause_visible() or menu.select_visible():  # the board takes no clicks under a menu
 		if e is InputEventKey and e.pressed and not e.echo:
 			if menu.pause_visible():
 				if e.keycode == KEY_ESCAPE:
 					_resume()
+			elif menu.select_visible() and e.keycode == KEY_ESCAPE:
+				_show_menu()  # back to the main menu
 			else:
 				_key(e.keycode)
 				if menu.main_visible():
@@ -618,7 +641,7 @@ func _key(k: Key) -> void:
 			if game == null:
 				_generate(randi())
 			else:
-				_start_game(randi())
+				_start_game(randi(), false, _spirit)
 		KEY_G:
 			_grid = not _grid
 			board.set_grid(_grid)
@@ -627,9 +650,9 @@ func _key(k: Key) -> void:
 			sound.set_levels(_music, _sfx, _muted)
 			_save_settings()
 		KEY_N:
-			_start_game(_seed)
+			_start_game(_seed, false, _spirit)
 		KEY_P:
-			_start_game(_seed, true)
+			_start_game(_seed, true, _spirit)
 	if game == null:
 		return
 	match k:
