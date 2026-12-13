@@ -51,9 +51,9 @@ const PLAYTEST_TRIES := 50
 ## the first offer), then every power owned, a root next to each live town, 99 energy. Kept only if every live town has a root in range, Spread and every power have a
 ## target (after Gather) and a Flood target touches a town's farm or camp; otherwise the last try is
 ## kept as it is (ponytail: unreached in seeds 0-59, at most 5 skipped of PLAYTEST_TRIES).
-func start_playtest(seed: int) -> void:
+func start_playtest(seed: int, spirit := "moss") -> void:
 	for sd in range(seed, seed + PLAYTEST_TRIES):
-		start(sd)
+		start(sd, spirit)
 		for i in PLAYTEST_TURNS:
 			var o := Rules.offer(state)
 			act({"type": "growth", "option": "awaken", "pick": o[0]} if i < 2 and not o.is_empty() else {"type": "growth", "option": "gather"})

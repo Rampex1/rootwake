@@ -13,7 +13,11 @@ const RADIUS := 9  # same island size as main.gd
 const LAST_TURN := 12
 const SETTLER_STEPS := 7  # see settle()
 const START_ENERGY := 2
-const SPIRITS := {"moss": {"start": ["tremor", "overgrow"]}}  # each spirit's starting powers
+const SPIRITS := {"moss": {"start": ["tremor", "overgrow"]}, "tide": {"start": ["flood", "mist"]},
+	"cairn": {"start": ["tremor", "mist"]}}  # each spirit's starting powers; traits: see candidates, legal, damage
+const RIVER_REACH := 4  # Tide: a power reaches a hex a river touches this far from a root
+const AFTERSHOCK_RANGE := 3  # Cairn: a town leaving shakes every town within this many hexes...
+const AFTERSHOCK_DAMAGE := 2  # ...for this much resolve
 const OFFER := 3  # Awaken offers this many powers you don't own
 const WAVES := [[1, 1], [3, 1], [5, 1], [8, 1]]  # [turn, towns]; each lands at the end of its turn
 const LANDING_SPACING := 3  # hexes between a landing and any town or same-wave landing
@@ -186,7 +190,8 @@ static func candidates(s: GameState, t: Dictionary, kind: String) -> Array:
 	for a in town_land(s, t):
 		for c in Hex.neighbors(a):
 			if c in out or m.terrain.get(c, T.OCEAN) not in want or m.surface[c] != MapData.Surface.NATURAL \
-					or m.improvements.has(c) or (kind == FARM and c in pending):
+					or m.improvements.has(c) or (kind == FARM and c in pending) \
+					or (kind == CLEAR and s.spirit == "moss" and s.roots.has(c)):  # Moss: Deep roots
 				continue
 			out.append(c)
 	out.sort()
@@ -404,6 +409,8 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	if not c is Vector2i or not m.terrain.has(c):
 		return NEED_TARGET
 	var reach: int = POWERS.get(id, {}).get("reach", RANGE)
+	if s.spirit == "tide" and m.rivers.touches(c):  # Tide: River reach
+		reach = maxi(reach, RIVER_REACH)
 	if not s.roots.keys().any(func(r): return Hex.distance(r, c) <= reach):
 		return "out of range: target a hex within %d of a root" % reach
 	match id:
@@ -481,15 +488,35 @@ static func apply(s: GameState, a: Dictionary) -> void:
 	assert_roots(s)
 
 
-## Town t loses n resolve and is hit; at 0 it leaves.
+## Town t loses n resolve and is hit; at 0 it leaves (for Cairn, shaking the towns around it).
 static func damage(s: GameState, t: Dictionary, n: int) -> void:
+	if _hurt(s, t, n) and s.spirit == "cairn":
+		_aftershock(s, t)
+
+
+## damage without Aftershock; true if t left.
+static func _hurt(s: GameState, t: Dictionary, n: int) -> bool:
 	if not t.alive:
-		return  # already gone: a town leaves once
+		return false  # already gone: a town leaves once
 	t.resolve = maxi(0, t.resolve - n)
 	t.hit = true
 	s.events.append("town %d resolve %d" % [t.id, t.resolve])
 	if t.resolve == 0:
 		leave(s, t)
+	return not t.alive
+
+
+## Cairn's Aftershock: each leaver, in the order they left, shakes every live town within
+## AFTERSHOCK_RANGE of its home (in id order); a town that leaves from it shakes in turn.
+static func _aftershock(s: GameState, first: Dictionary) -> void:
+	var queue := [first]
+	while not queue.is_empty():
+		var gone: Dictionary = queue.pop_front()
+		for t in s.towns:
+			if t.alive and Hex.distance(t.home, gone.home) <= AFTERSHOCK_RANGE:
+				s.events.append("aftershock hits town %d" % t.id)
+				if _hurt(s, t, AFTERSHOCK_DAMAGE):
+					queue.append(t)
 
 
 ## Town t gives up: its village and live improvements become ruins.
@@ -547,6 +574,15 @@ static func scar_limit(land: int) -> int:
 ## A power's cost now: its base cost, plus REUSE_COST per use already this turn.
 static func cost(s: GameState, id: String) -> int:
 	return POWERS[id].cost + REUSE_COST * s.used.count(id)
+
+
+## Moss's rooted forests, which settlers can't clear (Deep roots), sorted; [] for other spirits.
+static func protected(s: GameState) -> Array:
+	if s.spirit != "moss":
+		return []
+	var out := s.roots.keys().filter(func(c): return s.map.terrain.get(c) == T.FOREST)
+	out.sort()
+	return out
 
 
 ## Energy gained at the start of a turn: 1, plus 1 per 2 rooted forests.
