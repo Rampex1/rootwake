@@ -44,6 +44,16 @@ const CARDS := {
 	"flood": {"element": "water", "flavor": "“The river remembers its old bed.”", "type": "BY A RIVER",
 		"text": "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]{flood} resolve[/b]."},
 }
+## Each spirit as the player meets it (the select panel, the status line); {reach}, {range} and
+## {damage} are filled from the trait's numbers in Rules (trait_text).
+const SPIRITS := {
+	"moss": {"name": "Moss", "epithet": "the old forest", "trait": "Deep roots",
+		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves."},
+	"tide": {"name": "Tide", "epithet": "the rivers and the shore", "trait": "River reach",
+		"text": "Your powers reach a hex by a river up to {reach} from a root.", "plays": "Strike far along the rivers; meet settlers at the shore."},
+	"cairn": {"name": "Cairn", "epithet": "the stone beneath", "trait": "Aftershock",
+		"text": "When a town leaves, every town within {range} loses {damage} resolve, and that can chain.", "plays": "Line them up, break one town and topple its neighbours."},
+}
 const INK := {  # element -> [type line, footer number]
 	"growth": [Color("e9e2c0"), Color("c9b98a")], "stone": [Color("ecdccb"), Color("b8aa9a")],
 	"bloom": [Color("f0dde4"), Color("d0a8b4")], "mist": [Color("e2e0f2"), Color("aeaac4")],
@@ -351,6 +361,11 @@ static func click(s: GameState, armed: String, id: String) -> Dictionary:
 	if id in INSTANT:
 		return {"play": action(id), "armed": "", "refusal": ""}
 	return {"play": null, "armed": "" if armed == id else id, "refusal": ""}
+
+
+## Spirit id's trait text with its numbers. Pure.
+static func trait_text(id: String) -> String:
+	return SPIRITS[id].text.format({"reach": Rules.RIVER_REACH, "range": Rules.AFTERSHOCK_RANGE, "damage": Rules.AFTERSHOCK_DAMAGE})
 
 
 ## The cards in the hand, left to right: the growth cards while you choose one, then the powers
@@ -805,6 +820,8 @@ func _status_text(g) -> String:
 	var over := s.phase == GameState.Phase.OVER
 	var phase: String = GameState.Phase.keys()[s.phase]
 	var out := ("[color=#ffd34d]PLAYTEST[/color] · " if g.playtest else "") + "[color=#b9d7a8]SEED %d[/color]\n[font_size=24][b]Turn %d[/b][/font_size] of %d   [color=#9fd38a]%s[/color]\n" % [s.seed, s.turn, Rules.LAST_TURN, phase]
+	var sp: Dictionary = SPIRITS[s.spirit]
+	out += "[color=#b9d7a8]%s[/color] · [b]%s[/b]: [color=#cfc9b6]%s[/color]\n" % [sp.name, sp.trait, trait_text(s.spirit)]
 	var next := "" if over or g.resolving else "  [color=#9fd38a]+%d next turn[/color]" % (g.preview().energy - s.energy)
 	out += "Energy [b]%d[/b]%s\n" % [s.energy, next]
 	var sl := Rules.scar_land(s)

@@ -28,7 +28,8 @@ const TEXT_SECONDS := 1.4
 const SHAKE := 0.06  # camera offset at the start of a shake (world units at the focus)
 ## The light flash each kind casts on the terrain (text casts none).
 const FLASH := {"motes": Color("ffd36a"), "ring": Color("ffd36a"), "tremor": Color("ffb347"),
-	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff")}
+	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff"), "aftershock": Color("ffb347")}
+const AFTERSHOCK_DELAY := 0.35  # the shock reaches a town this long after the play lands
 const AMBER := Color("ffb347")
 
 var cam: Camera3D  # shaken by Tremor (set by main; may be null)
@@ -41,7 +42,7 @@ var _shake: Tween
 
 
 ## What one play shows, in order: the card's effect, then each town's loss. Entries:
-## {kind: motes|ring|tremor|sprout|mist|flood|text, hex, hexes, text, color}. `before` is the state
+## {kind: motes|ring|tremor|sprout|mist|flood|aftershock|text, hex, hexes, text, color}. `before` is the state
 ## before the play (a clone), `after` the state after it; neither is changed.
 static func plan(before: GameState, after: GameState, action: Dictionary) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
@@ -82,6 +83,9 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.has(h))
 			hexes.sort()
 			out.append(_e("flood", c, hexes, "", Color("5aa9e6")))
+	for ev in after.events.slice(before.events.size()):  # Cairn's Aftershock reaching a town
+		if ev.begins_with("aftershock hits town "):
+			out.append(_e("aftershock", after.towns[int(ev.trim_prefix("aftershock hits town "))].home, [], "", AMBER))
 	for t in after.towns:
 		if t.id >= before.towns.size():
 			continue
@@ -188,6 +192,10 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 			_debris(terrain, e.hex)
 			if cam != null and not reduced:
 				shake(cam)
+		"aftershock":  # the shock arrives a beat later: a ring of dust rolls out and grit jumps
+			var at := ground(terrain, e.hex, 0.05)
+			_mark(at + Vector3(0, 0.04, 0), Color("e0c49a"), RING, 0.2, 2.2, 0.5, AFTERSHOCK_DELAY).set_meta("part", "aftershock")
+			_burst(at + Vector3(0, 0.1, 0), Color("c9b79a"), 20, 0.8, Vector3.UP, 60.0, Vector2(0.5, 1.1), -2.0, 0.07, GLOW, AFTERSHOCK_DELAY).set_meta("part", "grit")
 		"sprout":  # vines spiral up and curl, leaves tumble, then blossoms open at the tips
 			var at := ground(terrain, e.hex, 0.02)
 			_vines(at)

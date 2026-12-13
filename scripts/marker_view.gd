@@ -5,6 +5,7 @@ extends Node3D
 const Hex = preload("res://scripts/hex.gd")
 const MapData = preload("res://scripts/map_data.gd")
 const GameState = preload("res://scripts/game_state.gd")
+const Rules = preload("res://scripts/rules.gd")
 
 const LIFT := 0.06  # above the ground
 const LABEL_LIFT := 0.7
@@ -14,6 +15,8 @@ var _root_mat := StandardMaterial3D.new()
 var _line_mat := StandardMaterial3D.new()
 var _ring_mesh := TorusMesh.new()
 var _ring_mat := StandardMaterial3D.new()
+var _guard_mesh := TorusMesh.new()  # around a root settlers can't clear (Moss's Deep roots)
+var _guard_mat := StandardMaterial3D.new()
 
 
 func _init() -> void:
@@ -23,13 +26,16 @@ func _init() -> void:
 	_ring_mesh.inner_radius = 0.6
 	_ring_mesh.outer_radius = 0.68
 	_ring_mesh.rings = 32
-	for m in [_root_mat, _line_mat, _ring_mat]:
+	_guard_mesh.inner_radius = 0.24
+	_guard_mesh.outer_radius = 0.3
+	for m in [_root_mat, _line_mat, _ring_mat, _guard_mat]:
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.no_depth_test = true
 		m.render_priority = 1
 	_root_mat.albedo_color = Color("3fd65a")
 	_line_mat.albedo_color = Color("ffd34d")
 	_ring_mat.albedo_color = Color("ffe066")
+	_guard_mat.albedo_color = Color("1f8a3a")
 
 
 ## Redraws every marker from the live state and its preview (null hides the preview markers);
@@ -42,6 +48,13 @@ func show_state(s: GameState, preview: GameState, terrain, intents := true) -> v
 		mi.material_override = _root_mat
 		mi.position = _ground(terrain, c, LIFT)
 		add_child(mi)
+	for c in Rules.protected(s):
+		var g := MeshInstance3D.new()
+		g.mesh = _guard_mesh
+		g.material_override = _guard_mat
+		g.position = _ground(terrain, c, LIFT)
+		g.set_meta("part", "protected")
+		add_child(g)
 	for t in s.towns:
 		if intents and t.alive and t.intent.target != null:
 			_label(terrain, t.intent.target, t.intent.kind, Color("ffd34d"))
