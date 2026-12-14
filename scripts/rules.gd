@@ -13,8 +13,8 @@ const RADIUS := 9  # same island size as main.gd
 const LAST_TURN := 12
 const SETTLER_STEPS := 7  # see settle()
 const START_ENERGY := 2
-const SPIRITS := {"moss": {"start": ["tremor", "overgrow"]}, "tide": {"start": ["flood", "mist"]},
-	"cairn": {"start": ["tremor", "mist"]}}  # each spirit's starting powers; traits: see candidates, legal, damage
+const SPIRITS := {"moss": {"start": ["overgrow", "thicket"]}, "tide": {"start": ["flood", "undertow"]},
+	"cairn": {"start": ["tremor", "rockslide"]}}  # each spirit's starting powers; traits: see candidates, legal, damage
 const RIVER_REACH := 4  # Tide: a power reaches a hex a river touches this far from a root
 const AFTERSHOCK_RANGE := 3  # Cairn: a town leaving shakes every town within this many hexes...
 const AFTERSHOCK_DAMAGE := 2  # ...for this much resolve
@@ -35,10 +35,14 @@ const SPREAD_REACH := 2  # a new root is within this many hexes of a root
 const REUSE_COST := 1  # each extra use of a power in a turn costs this much more
 const SCAR_LOSE_PER := 5  # lose when SCAR_LOSE_PER * scars >= land (5 = 20%)
 const POWERS := {"tremor": {"cost": 1, "reach": RANGE}, "overgrow": {"cost": 2, "reach": RANGE},
-	"mist": {"cost": 1, "reach": RANGE}, "flood": {"cost": 3, "reach": RANGE}}  # every power; reach: hexes from a root
+	"mist": {"cost": 1, "reach": RANGE}, "flood": {"cost": 3, "reach": RANGE}, "thicket": {"cost": 1, "reach": RANGE},
+	"undertow": {"cost": 1, "reach": 4}, "rockslide": {"cost": 2, "reach": RANGE}}  # every power; reach: hexes from a root
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
 const OVERGROW_DAMAGE := 1
+const ROCKSLIDE_DAMAGE := 1
+const THICKET_TURNS := 1  # a Thicket played on turn T holds while turn <= T + this (two settlers' turns)
+const SHAKEN_RESOLVE := 3  # an Undertow-shaken landing's town arrives with this resolve
 const NEED_TARGET := "target a hex on the map"  # legal's first refusal that depends on the target (hud.gd relies on it)
 const NEED_PICK := "choose a power to awaken"  # Awaken without a pick (hud.gd relies on it)
 
@@ -96,7 +100,7 @@ static func is_coastal(m: MapData, c: Vector2i) -> bool:
 static func legal_landing(s: GameState, c: Vector2i) -> bool:
 	return s.map.terrain.get(c, T.OCEAN) == T.MEADOW and is_coastal(s.map, c) \
 		and s.map.surface[c] == MapData.Surface.NATURAL and not s.map.improvements.has(c) \
-		and not s.roots.has(c)
+		and not s.roots.has(c) and not s.thickets.has(c)
 
 
 ## Rolls the landings of the wave due this turn (if any) into s.landings. Once per turn: does
@@ -155,8 +159,16 @@ static func _start_roots(m: MapData) -> Array[Vector2i]:
 # --- Settlers (design §5.3) ---
 
 ## A new town on hex: a COMPLETE village; resolve full; no intent until the next roll.
-static func new_town(s: GameState, hex: Vector2i) -> Dictionary:
-	var t := {"id": s.towns.size(), "home": hex, "resolve": MAX_RESOLVE, "hit": false, "alive": true,
+## The pending landing at hex c, or null.
+static func _landing_at(s: GameState, c: Vector2i) -> Variant:
+	for l in s.landings:
+		if l.hex == c:
+			return l
+	return null
+
+
+static func new_town(s: GameState, hex: Vector2i, resolve := MAX_RESOLVE) -> Dictionary:
+	var t := {"id": s.towns.size(), "home": hex, "resolve": resolve, "hit": false, "alive": true,
 		"intent": {"kind": IDLE, "target": null}}
 	s.towns.append(t)
 	s.map.set_improvement(hex, MapData.Improvement.new(MapData.Kind.VILLAGE, MapData.State.COMPLETE, layout_turn(s, hex)))
@@ -191,7 +203,8 @@ static func candidates(s: GameState, t: Dictionary, kind: String) -> Array:
 		for c in Hex.neighbors(a):
 			if c in out or m.terrain.get(c, T.OCEAN) not in want or m.surface[c] != MapData.Surface.NATURAL \
 					or m.improvements.has(c) or (kind == FARM and c in pending) \
-					or (kind == CLEAR and s.spirit == "moss" and s.roots.has(c)):  # Moss: Deep roots
+					or (kind == CLEAR and s.spirit == "moss" and s.roots.has(c)) \
+					or s.thickets.has(c):  # Moss: Deep roots; a Thicket's brambles
 				continue
 			out.append(c)
 	out.sort()
@@ -322,7 +335,7 @@ static func _land(s: GameState) -> void:
 		if hex == null:
 			s.events.append("landing at %s skipped: nowhere to land" % l.hex)
 			continue
-		var nt := new_town(s, hex)
+		var nt := new_town(s, hex, l.get("resolve", MAX_RESOLVE))  # Undertow: arrives shaken
 		s.events.append("town %d lands at %s" % [nt.id, hex])
 	if s.next_wave < WAVES.size() and WAVES[s.next_wave][0] == s.turn:
 		s.next_wave += 1
@@ -331,6 +344,9 @@ static func _land(s: GameState) -> void:
 
 static func _next_turn(s: GameState) -> void:
 	s.turn += 1
+	for c in s.thickets.keys():  # brambles past their last turn wither
+		if s.thickets[c] < s.turn:
+			s.thickets.erase(c)
 	s.used.clear()
 	s.phase = GameState.Phase.GROWTH
 	s.energy += income(s)
@@ -424,6 +440,20 @@ static func legal(s: GameState, a: Dictionary) -> String:
 				else "overgrow targets cleared, farmed or scarred land"
 		"flood":
 			return "" if m.rivers.touches(c) else "flood targets a hex by a river"
+		"thicket":
+			if s.thickets.has(c):
+				return "already a thicket"
+			if s.landings.any(func(l): return l.hex == c):
+				return "settlers are landing there"
+			return "" if is_soil(m, c) and m.surface[c] == MapData.Surface.NATURAL and not m.improvements.has(c) \
+				else "thicket targets wild land"
+		"undertow":
+			var l: Variant = _landing_at(s, c)
+			if l == null:
+				return "undertow targets a landing"
+			return "already shaken" if l.has("resolve") else ""
+		"rockslide":
+			return "" if m.terrain.get(c) == T.HILLS else "rockslide targets hills"
 	return "unknown power"
 
 
@@ -474,7 +504,7 @@ static func apply(s: GameState, a: Dictionary) -> void:
 			s.owner.erase(c)
 			s.worked.erase(c)
 			m.clear_improvement(c, MapData.Surface.NATURAL)
-		"flood":
+		"flood", "rockslide":  # farms and camps on the hex and around it ruined; each owner hurt once
 			var lost := {}
 			for h in [c] + Hex.neighbors(c):
 				if s.owner.has(h):
@@ -483,7 +513,11 @@ static func apply(s: GameState, a: Dictionary) -> void:
 			var ids := lost.keys()
 			ids.sort()
 			for id in ids:
-				damage(s, s.towns[id], FLOOD_DAMAGE)
+				damage(s, s.towns[id], FLOOD_DAMAGE if a.id == "flood" else ROCKSLIDE_DAMAGE)
+		"thicket":
+			s.thickets[c] = s.turn + THICKET_TURNS
+		"undertow":
+			_landing_at(s, c)["resolve"] = SHAKEN_RESOLVE
 	end_check(s, false)
 	assert_roots(s)
 

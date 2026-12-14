@@ -10,7 +10,7 @@ enum Phase { GROWTH, POWERS, OVER }
 enum Result { NONE, WIN, LOSE }
 
 const FIELDS := ["seed", "turn", "phase", "result", "reason", "roots", "energy", "powers", "used",
-	"spirit", "towns", "owner", "worked", "next_wave", "landings", "events"]
+	"spirit", "towns", "owner", "worked", "next_wave", "landings", "thickets", "events"]
 
 var seed := 0
 var turn := 1
@@ -27,7 +27,8 @@ var towns: Array[Dictionary] = []  # {id, home, resolve, hit, alive, intent: {ki
 var owner := {}  # Vector2i -> town id, for live farms and lumber camps
 var worked := {}  # Vector2i -> turns a live farm has been worked
 var next_wave := 0  # first Rules.WAVES entry not yet landed (or skipped)
-var landings: Array[Dictionary] = []  # telegraphed arrivals: {hex}
+var landings: Array[Dictionary] = []  # telegraphed arrivals: {hex} or {hex, resolve} (shaken by Undertow)
+var thickets := {}  # Vector2i -> the last turn its brambles hold (Thicket)
 var events: Array[String] = []  # readable log of this phase
 
 
