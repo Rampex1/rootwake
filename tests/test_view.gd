@@ -248,6 +248,7 @@ func _finish(board) -> void:
 	await _test_menu_select()
 	await _test_spirit_main()
 	await _test_starters_view(board)
+	await _test_spirit_art()
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -681,8 +682,6 @@ func _ab_view(H: Variant) -> void:
 			continue
 		var art := (b as Button).get_node_or_null("Art") as TextureRect
 		check(art != null, "card %s has a TextureRect child 'Art'" % id)
-		if art != null:
-			check(art.texture != null and art.texture == load("res://assets/cards/%s.png" % id), "card %s art is assets/cards/%s.png" % [id, id])
 	check(hud.get("end_button") is Button and hud.get("undo_button") is Button, "Hud has end_button and undo_button")
 	for sig in ["played", "end_turn", "undo"]:
 		check(hud.has_signal(sig), "Hud has signal %s" % sig)
@@ -693,6 +692,11 @@ func _ab_view(H: Variant) -> void:
 	var g: Game = Game.new()
 	g.start(7)
 	hud.show_game(g)
+	for id in AB_IDS:  # D3: the art is the game's spirit's
+		var art: TextureRect = (cards[id] as Button).get_node_or_null("Art") if cards.get(id) is Button else null
+		if art != null:
+			var want := "res://assets/cards/%s/%s.png" % [g.state.spirit, id]
+			check(art.texture != null and art.texture == load(want), "card %s art is %s" % [id, want])
 	check(hud.end_button.disabled, "GROWTH: End turn disabled")
 	check(hud.undo_button.disabled, "empty log: Undo disabled")
 	check(not hud.cards["gather"].disabled, "GROWTH: Gather enabled")
@@ -793,7 +797,7 @@ func _test_action_bar_review(board) -> void:
 	check(tremor.position.y < gather.position.y, "the hovered card lifts")
 	check(hud._zoom.visible, "hovering shows the enlarged card")
 	var art := hud._zoom.get_node_or_null("Art") as TextureRect
-	check(art != null and art.texture == load("res://assets/cards/tremor.png"), "the enlarged card shows the hovered card's art")
+	check(art != null and art.texture == load("res://assets/cards/%s/tremor.png" % g.state.spirit), "the enlarged card shows the hovered card's art")
 	check(hud._zoom_note.text.begins_with("Can't play") and "choose growth first" in hud._zoom_note.text, "the enlarged card says why it can't be played (%s)" % hud._zoom_note.text)
 	hud.hover("gather")
 	check(hud._zoom_note.text == "Click to play", "a usable instant card says click to play")
@@ -1332,7 +1336,7 @@ func _ce_hud() -> void:
 	check(c is Control and is_instance_valid(c) and hud.is_ancestor_of(c), "fly returns a Control inside the HUD")
 	if c is Control:
 		var art := (c as Control).find_child("Art", true, false) as TextureRect
-		check(art != null and art.texture == load("res://assets/cards/tremor.png"), "fly: the copy shows the card's art")
+		check(art != null and art.texture == load("res://assets/cards/%s/tremor.png" % g.state.spirit), "fly: the copy shows the card's art")
 	await _ce_settle()
 	check(not is_instance_valid(c), "fly: the copy is freed once its tween ends")
 	var p: Vector2 = hud.energy_point()
@@ -2356,8 +2360,8 @@ func _test_card_art() -> void:
 	var old := "res://assets/cards/frame.png"
 	check(not ResourceLoader.exists(old) and not FileAccess.file_exists(old), "card art: frame.png is gone")
 	for id in ids:
-		var path := "res://assets/cards/%s.png" % id
-		var sz: Vector2 = (load(path) as Texture2D).get_size()
+		var path := "res://assets/cards/moss/%s.png" % id
+		var sz: Vector2 = (load(path) as Texture2D).get_size() if ResourceLoader.exists(path) else Vector2.ZERO
 		check(sz == Vector2(528, 416), "card art: %s is 528x416 (got %s)" % [path, sz])
 	# the art window
 	var art_rect: Variant = consts.get("ART")
@@ -2396,12 +2400,12 @@ func _test_card_art() -> void:
 	var zart := hud._zoom.get_node_or_null("Art") as TextureRect
 	var zframe := hud._zoom.get_node_or_null("Frame") as TextureRect
 	check(zframe != null, "card art: the enlarged card has 'Frame'")
-	check(zart != null and zart.texture == load("res://assets/cards/tremor.png"), "card art: zoom shows tremor.png")
+	check(zart != null and zart.texture == load("res://assets/cards/%s/tremor.png" % g.state.spirit), "card art: zoom shows %s/tremor.png" % g.state.spirit)
 	if zframe != null:
 		var p := "res://assets/cards/frame_stone.png"
 		check(ResourceLoader.exists(p) and zframe.texture == load(p), "card art: zoom on tremor shows frame_stone.png")
 	hud.hover("flood")
-	check(zart != null and zart.texture == load("res://assets/cards/flood.png"), "card art: zoom shows flood.png after hovering flood")
+	check(zart != null and zart.texture == load("res://assets/cards/%s/flood.png" % g.state.spirit), "card art: zoom shows %s/flood.png after hovering flood" % g.state.spirit)
 	if zframe != null:
 		var p := "res://assets/cards/frame_water.png"
 		check(ResourceLoader.exists(p) and zframe.texture == load(p), "card art: zoom on flood shows frame_water.png")
@@ -3951,7 +3955,7 @@ func _d2b_cards() -> void:
 		check(id in consts.get("IDS", []), "D2b: Hud.IDS has %s (got %s)" % [id, consts.get("IDS")])
 		var row: Variant = cards.get(id) if cards is Dictionary else null
 		check(row is Dictionary and row.get("element") == D2B_ELEMENT[id], "D2b: Hud.CARDS.%s.element is %s (got %s)" % [id, D2B_ELEMENT[id], row])
-		var path := "res://assets/cards/%s.png" % id
+		var path := "res://assets/cards/moss/%s.png" % id
 		check(ResourceLoader.exists(path), "D2b: %s exists" % path)
 		if ResourceLoader.exists(path):
 			var sz: Vector2 = (load(path) as Texture2D).get_size()
@@ -4221,3 +4225,66 @@ func _d2b_hand() -> void:
 		g.start(7, id)
 		check(g.act({"type": "growth", "option": "gather"}), "D2b hand fixture: Gather (%s)" % id)
 		check(HudR.hand(g.state) == D2B_KITS[id], "D2b: a fresh %s game's hand after Gather is %s (got %s)" % [id, D2B_KITS[id], HudR.hand(g.state)])
+
+
+# --- D3: each spirit's card art (assets/cards/<spirit>/<id>.png) and final portraits ---
+
+func _test_spirit_art() -> void:
+	_d3_files()
+	_d3_hud()
+	_d3_portraits()
+
+
+# every spirit x every card: 528x416 with mipmaps, the three spirits' art differ; no flat art left
+func _d3_files() -> void:
+	for id in HudR.IDS:
+		var bytes := {}
+		for sp in D2A_SPIRITS:
+			var path := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(ResourceLoader.exists(path), "D3: %s exists" % path)
+			if ResourceLoader.exists(path):
+				var tex: Texture2D = load(path)
+				check(tex != null and tex.get_size() == Vector2(528, 416), "D3: %s is 528x416 (got %s)" % [path, tex.get_size() if tex else null])
+			var imp := FileAccess.get_file_as_string(path + ".import")
+			check("mipmaps/generate=true" in imp, "D3: %s.import has mipmaps/generate=true" % path)
+			bytes[sp] = FileAccess.get_file_as_bytes(path)
+		check(not bytes.moss.is_empty() and bytes.moss != bytes.tide and bytes.moss != bytes.cairn and bytes.tide != bytes.cairn,
+			"D3: %s's moss, tide and cairn art differ byte for byte (sizes %s)" % [id, D2A_SPIRITS.map(func(sp): return bytes[sp].size())])
+		var flat := "res://assets/cards/%s.png" % id
+		check(not FileAccess.file_exists(flat), "D3: the flat %s is gone" % flat)
+
+
+# a Tide and a Cairn game: the hand's art and the enlarged card's art are that spirit's
+func _d3_hud() -> void:
+	for sp in ["tide", "cairn"]:
+		var hud: Variant = HudR.new()
+		var g := Game.new()
+		g.start(7, sp)
+		check(g.state.spirit == sp, "D3 fixture: a %s game (got %s)" % [sp, g.state.spirit])
+		hud.show_game(g)
+		for id in HudR.IDS:
+			var art := (hud.cards[id] as Button).get_node_or_null("Art") as TextureRect
+			var want := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(art != null and art.texture != null and art.texture == load(want), "D3: %s game: hand card %s art is %s (got %s)"
+				% [sp, id, want, art.texture.resource_path if art != null and art.texture != null else null])
+		for id in ["tremor", "flood"]:
+			hud.hover(id)
+			var zart := hud._zoom.get_node_or_null("Art") as TextureRect  # built on the first hover
+			var want := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(zart != null and zart.texture != null and zart.texture == load(want), "D3: %s game: the enlarged %s shows %s (got %s)"
+				% [sp, id, want, zart.texture.resource_path if zart != null and zart.texture != null else null])
+		hud.free()
+
+
+# the spirit-select portraits: 720x400, three different images
+func _d3_portraits() -> void:
+	var bytes := {}
+	for sp in D2A_SPIRITS:
+		var path := "res://assets/spirits/%s.png" % sp
+		check(ResourceLoader.exists(path), "D3: %s exists" % path)
+		if ResourceLoader.exists(path):
+			var sz: Vector2 = (load(path) as Texture2D).get_size()
+			check(sz == Vector2(720, 400), "D3: %s is 720x400 (got %s)" % [path, sz])
+		bytes[sp] = FileAccess.get_file_as_bytes(path)
+	check(not bytes.moss.is_empty() and bytes.moss != bytes.tide and bytes.moss != bytes.cairn and bytes.tide != bytes.cairn,
+		"D3: the moss, tide and cairn portraits differ byte for byte")
