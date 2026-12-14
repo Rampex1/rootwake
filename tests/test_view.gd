@@ -1529,6 +1529,7 @@ func _ce_main() -> void:
 			main._end_turn_now()
 		if main.game.state.phase == GameState.Phase.OVER or not main.game.act({"type": "growth", "option": "gather"}):
 			continue
+		main.game.grant("tremor")  # D5: with 14 powers Tremor is rarely Awakened in 3 turns; the debug grant (no save here)
 		var ts := Rules.targets(main.game.state, {"type": "power", "id": "tremor"})
 		if ts.is_empty():
 			continue
