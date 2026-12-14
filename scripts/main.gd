@@ -533,9 +533,11 @@ func _after() -> void:
 	if _armed != "" and _armed != "awaken":  # Awaken waits for a pick, not a hex
 		var hexes := Rules.targets(game.state, Hud.action(_armed))
 		var names := {}
-		if _armed == "wisp":  # each target names the town that would follow
+		if _armed == "wisp":  # each target names the town that would follow, and those towns are named too
 			for c in hexes:
-				names[c] = "town %d" % Rules.wisp_town(game.state, c).id
+				var t: Dictionary = Rules.wisp_town(game.state, c)
+				names[c] = "town %d" % t.id
+				names[t.home] = "town %d" % t.id
 		markers.show_targets(hexes, board.terrain, names)
 	hud.set_armed(_armed)
 	hud.show_game(game)

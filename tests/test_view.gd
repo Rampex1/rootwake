@@ -4355,6 +4355,7 @@ func _test_d4_view(board) -> void:
 	await _d4_cards()
 	_d4_plan()
 	await _d4_play(board)
+	await _d4_play_short(board)
 	_d4_markers(board)
 
 
@@ -4475,6 +4476,27 @@ func _d4_play(board) -> void:
 			await process_frame
 			await process_frame
 			check(fx.get_child_count() == 0, "D4: play %s leaves nothing 2.6 s after the play (%d children)" % [kind, fx.get_child_count()])
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+# review: a Wisp entry with no old target (hexes empty) still plays, from and to its hex
+func _d4_play_short(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		var e := _ce_entry("wisp", Vector2i.ZERO)
+		e.hexes = []
+		fx.play(e, board.terrain, false)
+		check(fx.get_children().any(func(n): return n.get_meta("part", "") == "wisp"), "D4 review: a Wisp entry with empty hexes still plays its light")
+		_cast_step(2.6, 0.05)
+		await process_frame
+		await process_frame
+		check(fx.get_child_count() == 0, "D4 review: ...and leaves nothing after 2.6 s (%d)" % fx.get_child_count())
 		fx.queue_free()
 	await _ce_settle()
 	root.remove_child(board)

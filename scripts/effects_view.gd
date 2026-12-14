@@ -274,8 +274,8 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 			if cam != null and not reduced:
 				shake(cam)
 		"wisp":  # a pale light drifts from the old target to the new; sparks where it settles
-			var a := ground(terrain, e.hexes[0], 0.5)
-			var b := ground(terrain, e.hexes[1], 0.5)
+			var a := ground(terrain, e.hexes[0] if not e.hexes.is_empty() else e.hex, 0.5)
+			var b := ground(terrain, e.hex, 0.5)
 			var m := _mark(a, Color("dff4ff"), GLOW, 0.7, 0.7, 1.8)
 			m.set_meta("part", "wisp")
 			m.create_tween().tween_property(m, "position", b, 1.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
