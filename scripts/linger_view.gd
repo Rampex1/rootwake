@@ -1,9 +1,10 @@
 extends Node3D
 ## What a play leaves behind for a while: Mist's fog over its town until the towns act; Flood's
-## water, Tremor's cracks and rubble and Overgrow's vines until the settlers' turn ends. Game
+## water, Tremor's cracks and rubble, Rockslide's rubble and Overgrow's vines until the settlers' turn ends;
+## Thicket's brambles while the thicket holds. Game
 ## information, not animation: `present` is given what lingers now (`EffectsView.linger`) and fades things in or out to match, so undo, a
 ## load and every settler step stay right. Nothing here ends on its own, and a tween skip only
-## finishes a fade. View only. Parts: "fog" / "flood" / "tremor" / "overgrow" with meta "hex".
+## finishes a fade. View only. Parts: "fog" / "flood" / "tremor" / "overgrow" / "rockslide" / "thicket" with meta "hex".
 
 const Hex = preload("res://scripts/hex.gd")
 const EffectsView = preload("res://scripts/effects_view.gd")
@@ -51,7 +52,7 @@ func _init() -> void:
 	_bud_mat.set_shader_parameter("shape", EffectsView.GLOW)
 
 
-## Shows exactly what `d` ({mist: [hex], flood: [{hex, hexes}], tremor: [hex], overgrow: [hex]})
+## Shows exactly what `d` ({mist: [hex], flood: [{hex, hexes}], tremor: [hex], overgrow: [hex], rockslide: [hex], thicket: [hex]})
 ## says lingers: what's new fades or rises in, what's gone lifts or drains away. `reduced`: it all holds still.
 func present(d: Dictionary, terrain, reduced: bool) -> void:
 	var speed := 0.0 if reduced else 1.0

@@ -87,7 +87,8 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 		"thicket":
 			out.append(_e("thicket", c, [], "", GREEN))
 		"undertow":
-			out.append(_e("undertow", c, [], "shaken", Color("5aa9e6")))
+			out.append(_e("undertow", c, [], "", Color("5aa9e6")))
+			out.append(_e("text", c, [], "shaken", Color("5aa9e6")))
 		"rockslide":
 			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
 			hexes.sort()

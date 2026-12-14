@@ -63,9 +63,9 @@ bake root_2   "$RPG/item_wood_03.ogg" -8
 bake rumble_1 "$RPG/stones_03.ogg"               -4 "$LOW"
 bake rumble_2 "$BFH/bfh1_rock_breaking_01.ogg"   -4 "$LOW"
 bake rumble_3 "$BFH/bfh1_rock_falling_01.ogg"    -4 "$LOW"
-# Cairn's Aftershock: the rock break, lower still, a beat late (the shock travelling), with an echo
 # Rockslide: the rock fall, lower, with a long echo down the slope
 bake rockslide_1 "$BFH/bfh1_rock_falling_01.ogg" -4 "asetrate=44100*0.65,aresample=44100,aecho=0.8:0.6:180|340:0.4|0.25"
+# Cairn's Aftershock: the rock break, lower still, a beat late (the shock travelling), with an echo
 bake aftershock_1 "$BFH/bfh1_rock_breaking_01.ogg" -6 "adelay=350,asetrate=44100*0.64,aresample=44100,aecho=0.8:0.5:220:0.35"
 bake leaves_1 "$RPG/book_03.ogg" -8
 bake leaves_2 "$RPG/book_04.ogg" -8

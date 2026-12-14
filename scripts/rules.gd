@@ -158,7 +158,6 @@ static func _start_roots(m: MapData) -> Array[Vector2i]:
 
 # --- Settlers (design §5.3) ---
 
-## A new town on hex: a COMPLETE village; resolve full; no intent until the next roll.
 ## The pending landing at hex c, or null.
 static func _landing_at(s: GameState, c: Vector2i) -> Variant:
 	for l in s.landings:
@@ -167,6 +166,7 @@ static func _landing_at(s: GameState, c: Vector2i) -> Variant:
 	return null
 
 
+## A new town on hex: a COMPLETE village; resolve full unless given (a shaken landing); no intent until the next roll.
 static func new_town(s: GameState, hex: Vector2i, resolve := MAX_RESOLVE) -> Dictionary:
 	var t := {"id": s.towns.size(), "home": hex, "resolve": resolve, "hit": false, "alive": true,
 		"intent": {"kind": IDLE, "target": null}}
