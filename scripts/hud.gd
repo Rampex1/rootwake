@@ -1,7 +1,7 @@
 extends CanvasLayer
 ## Game-mode HUD: a hand of illustrated cards (growth options and powers), the status panel,
 ## the event log, and Undo / End turn. View only: reads a Game, emits what the player clicked.
-## Card art: art/cards/*.svg baked to assets/cards/*.png (tools/bake_cards.sh); the text is drawn here.
+## Card art: art/cards/<spirit>/*.svg baked to assets/cards/<spirit>/*.png (tools/bake_cards.sh); the text is drawn here.
 
 const Rules = preload("res://scripts/rules.gd")
 const GameState = preload("res://scripts/game_state.gd")
@@ -408,6 +408,7 @@ func show_game(g) -> void:
 	for id in IDS:
 		var c := card(s, id)
 		var b: Button = cards[id]
+		(b.get_node("Art") as TextureRect).texture = _art(id)  # the game's spirit's figure
 		b.disabled = not c.usable
 		_fill(b, c)
 		b.modulate = Color.WHITE if c.usable else Color(0.5, 0.5, 0.5, 0.85)
@@ -638,7 +639,7 @@ func hover(id: String) -> void:
 	if _resolving:
 		c.usable = false
 		c.reason = "the settlers are still moving"
-	(_zoom.get_node("Art") as TextureRect).texture = load("res://assets/cards/%s.png" % id)
+	(_zoom.get_node("Art") as TextureRect).texture = _art(id)
 	_dress(_zoom, id)
 	_fill(_zoom, c)
 	if c.usable:
@@ -734,8 +735,8 @@ func _build_face(parent: Control, id: String) -> void:
 	art.stretch_mode = TextureRect.STRETCH_SCALE
 	art.position = ART.position
 	art.size = ART.size
-	if id != "":
-		art.texture = load("res://assets/cards/%s.png" % id)
+	if id != "" and _state != null:
+		art.texture = _art(id)
 	parent.add_child(art)
 	var frame := TextureRect.new()
 	frame.name = "Frame"
@@ -777,6 +778,11 @@ func _build_face(parent: Control, id: String) -> void:
 
 
 ## Puts card id's element on a face: its frame, number and inks.
+## Card id's art with the current game's spirit in it.
+func _art(id: String) -> Texture2D:
+	return load("res://assets/cards/%s/%s.png" % [_state.spirit, id])
+
+
 func _dress(face: Control, id: String) -> void:
 	var e: String = CARDS[id].element
 	(face.get_node("Frame") as TextureRect).texture = load("res://assets/cards/frame_%s.png" % e)
