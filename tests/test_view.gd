@@ -4560,6 +4560,7 @@ func _test_d5_view(board) -> void:
 	_d5_plan()
 	await _d5_play(board)
 	await _d5_play_short(board)
+	_d5_review()
 	await _d5_difficulty()
 
 
@@ -4693,6 +4694,38 @@ func _d5_play(board) -> void:
 
 
 # play() with empty hexes (a Quake that hits no town, a Squall entry with no path): still plays its own parts, leaves nothing
+# review: a used Wellspring keeps its cost on the card; a Cairn Quake's plan lists only the towns Quake itself hit
+func _d5_review() -> void:
+	var done := [false, false]
+	for sd in 40:
+		var g := Game.new()
+		g.start_playtest(sd)
+		if not g.act({"type": "growth", "option": "gather"}):
+			continue
+		var ws := Rules.targets(g.state, {"type": "power", "id": "wellspring"})
+		if not done[0] and not ws.is_empty() and g.act({"type": "power", "id": "wellspring", "target": ws[0]}):
+			var c: Dictionary = HudR.card(g.state, "wellspring")
+			check(c.cost == Rules.POWERS.wellspring.cost and c.reason == "once a turn", "D5 review: a used Wellspring shows cost %d, 'once a turn' (got %d, '%s')" % [Rules.POWERS.wellspring.cost, c.cost, c.reason])
+			done[0] = true
+		var s: GameState = g.state
+		s.spirit = "cairn"
+		for t in Rules.targets(s, {"type": "power", "id": "quake"}):
+			var near: Array = s.towns.filter(func(x): return x.alive and Hex.distance(x.home, t) <= Rules.QUAKE_RANGE)
+			if done[1] or near.size() < 2 or Hex.distance(near[0].home, near[1].home) > Rules.AFTERSHOCK_RANGE:
+				continue
+			near[0].resolve = 1
+			near[1].resolve = 2
+			var b := s.clone()
+			var a := s.clone()
+			Rules.apply(a, {"type": "power", "id": "quake", "target": t})
+			var q: Array = load(CE_PATH).plan(b, a, {"type": "power", "id": "quake", "target": t}).filter(func(e): return e.kind == "quake")
+			check(q.size() == 1 and q[0].hexes == [near[0].home], "D5 review: Cairn Quake where Aftershock breaks town %d first: the quake entry lists only %s (got %s)" % [near[1].id, near[0].home, q[0].hexes if q.size() == 1 else q])
+			done[1] = true
+		if done[0] and done[1]:
+			break
+	check(done[0] and done[1], "D5 review fixtures found (%s)" % [done])
+
+
 func _d5_play_short(board) -> void:
 	var m := MapData.generate(7, 9)
 	board.build(m)

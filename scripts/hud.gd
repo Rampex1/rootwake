@@ -366,7 +366,7 @@ static func card(s: GameState, id: String) -> Dictionary:
 		if id == "spread" and s.phase == GameState.Phase.GROWTH:  # legal wants a target; ask for any
 			c.reason = "" if not Rules.targets(s, a).is_empty() else "no untouched land within %d of a root" % Rules.SPREAD_REACH
 	else:
-		c.cost = Rules.cost(s, id)
+		c.cost = Rules.cost(s, id) if not Rules.POWERS[id].get("once", false) else Rules.POWERS[id].cost  # a once power is never reused
 		a.target = Vector2i(1 << 20, 0)  # off the map: legal gives every refusal that comes before the target
 		c.reason = Rules.legal(s, a)
 		if c.reason == Rules.NEED_TARGET:

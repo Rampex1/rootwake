@@ -46,7 +46,7 @@ var _shake: Tween
 
 
 ## What one play shows, in order: the card's effect, then each town's loss. Entries:
-## {kind: motes|ring|tremor|sprout|mist|flood|thicket|undertow|rockslide|wisp|dread|regrow|windseed|aftershock|text,
+## {kind: motes|ring|tremor|sprout|mist|flood|thicket|undertow|rockslide|wisp|dread|regrow|windseed|quake|squall|wellspring|aftershock|text,
 ## hex, hexes, text, color}. `before` is the state
 ## before the play (a clone), `after` the state after it; neither is changed.
 static func plan(before: GameState, after: GameState, action: Dictionary) -> Array[Dictionary]:
@@ -110,8 +110,14 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			out.append(_e("regrow", c, hexes, "", GREEN))
 		"windseed":
 			out.append(_e("windseed", c, [], "", GREEN))
-		"quake":  # the hit towns' homes, in id order (the order they shake)
-			var homes: Array = before.towns.filter(func(t): return t.alive and Hex.distance(t.home, c) <= Rules.QUAKE_RANGE).map(func(t): return t.home)
+		"quake":  # the homes of the towns Quake itself hit, in the order they shook (not Aftershock's)
+			var evs: Array = after.events.slice(before.events.size())
+			var homes := []
+			for i in evs.size():
+				if evs[i].begins_with("town ") and " resolve " in evs[i] and (i == 0 or not evs[i - 1].begins_with("aftershock hits")):
+					var home: Vector2i = after.towns[int(evs[i].get_slice(" ", 1))].home
+					if not home in homes:
+						homes.append(home)
 			out.append(_e("quake", c, homes, "", AMBER))
 		"squall":
 			var to: Vector2i = Rules.squall_to(before, c)
@@ -307,7 +313,8 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 			_mark(at, GREEN, RING, 0.3, 1.5, 0.9, 0.5).set_meta("part", "windseed")
 		"quake":  # a ring of dust rolls out from the target; each town it reaches jolts
 			var at := ground(terrain, e.hex, 0.05)
-			_mark(at, Color("e0c49a"), RING, 0.3, 3.2, 1.0).set_meta("part", "quake")
+			_mark(at, Color("e0c49a"), RING, 0.3, 5.8, 1.0).set_meta("part", "quake")  # out to QUAKE_RANGE
+			_dust(terrain, e.hex)
 			for h in e.hexes:
 				var d := 0.12 * Hex.distance(e.hex, h)
 				_burst(ground(terrain, h, 0.15), Color("c9b79a"), 18, 0.9, Vector3.UP, 60.0, Vector2(0.4, 1.0), -2.0, 0.08, GLOW, d).set_meta("part", "grit")
@@ -316,8 +323,9 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 		"squall":  # spray streams from where they meant to land to where they will
 			var a := ground(terrain, e.hexes[0] if not e.hexes.is_empty() else e.hex, 0.4)
 			var b := ground(terrain, e.hex, 0.4)
-			var p := _burst(a, Color("e0f0ff"), 30, 1.2, (b - a).normalized() if a != b else Vector3.UP, 15.0, Vector2(1.5, 2.5), 0.0, 0.05, DROP)
-			p.set_meta("part", "squall")
+			var p := _burst(a, Color("e0f0ff"), 40, 1.0, Vector3.UP, 40.0, Vector2(0.3, 0.8), 0.0, 0.05, DROP, 0.0, 0.1)
+			p.set_meta("part", "squall")  # the emitter itself flies the path, leaving spray behind (world coords)
+			p.create_tween().tween_property(p, "position", b, 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			_mark(ground(terrain, e.hex, 0.06), Color("d8f1ff"), RING, 1.6, 0.3, 0.9, 0.6).set_meta("part", "gust")
 		"wellspring":  # water wells up, gold motes rise with it
 			var at := ground(terrain, e.hex, 0.1)

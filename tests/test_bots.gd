@@ -17,7 +17,7 @@ const SEEDS := 100  # the full run (the gate)
 const TURN_CAP := 50
 const BOTS := ["idle", "random", "greedy"]
 const REPLAY_SEEDS := 20  # seeds 0-19 are played twice (determinism); every seed plays once
-const INERT := ["flood", "rockslide"]  # they only ruin farms and camps: no visible change means no change at all
+const INERT := ["flood", "rockslide", "quake"]  # they only ruin farms and camps or hurt towns: no visible change means no change at all
 const SPREAD_LOOKAHEAD := 3  # greedy looks ahead on Spread's best this many targets (by the one-step score)
 
 var fails := 0
