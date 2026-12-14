@@ -17,11 +17,13 @@ const CUES := {  # cue -> its variants (one is picked at random)
 	"wind": [SFX + "wind_1.ogg"], "water": [SFX + "water_1.ogg", SFX + "water_2.ogg", SFX + "water_3.ogg"],
 	"thud": [SFX + "thud_1.ogg", SFX + "thud_2.ogg"], "leave": [SFX + "leave_1.ogg"], "aftershock": [SFX + "aftershock_1.ogg"],
 	"thicket": [SFX + "thicket_1.ogg"], "undertow": [SFX + "undertow_1.ogg"], "rockslide": [SFX + "rockslide_1.ogg"],
+	"wisp": [SFX + "wisp_1.ogg"], "dread": [SFX + "dread_1.ogg"], "regrow": [SFX + "regrow_1.ogg"], "windseed": [SFX + "windseed_1.ogg"],
 	# the settlers' turn and game over
 	"chop": [SFX + "chop_1.ogg", SFX + "chop_2.ogg", SFX + "chop_3.ogg"], "crack": [SFX + "crack_1.ogg", SFX + "crack_2.ogg", SFX + "crack_3.ogg"],
 	"waves": [SFX + "waves_1.ogg"], "bell": [SFX + "bell_1.ogg"], "win": [SFX + "win_1.ogg"], "lose": [SFX + "lose_1.ogg"],
 }
-const EFFECT_CUES := {"aftershock": "aftershock", "thicket": "thicket", "undertow": "undertow", "rockslide": "rockslide", "motes": "chime", "ring": "root", "tremor": "rumble", "sprout": "leaves",
+const EFFECT_CUES := {"aftershock": "aftershock", "thicket": "thicket", "undertow": "undertow", "rockslide": "rockslide",
+	"wisp": "wisp", "dread": "dread", "regrow": "regrow", "windseed": "windseed", "motes": "chime", "ring": "root", "tremor": "rumble", "sprout": "leaves",
 	"mist": "wind", "flood": "water"}
 const VOICES := 8
 const TENSE_DB := -6.0

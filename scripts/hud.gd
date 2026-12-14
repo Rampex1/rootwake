@@ -14,7 +14,7 @@ signal cue(name: String)  # a sound for main to play (sound.gd)
 signal levels_changed(music: float, sfx: float)  # linear 0..1
 signal menu  # the Menu button: open the pause menu
 
-const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]
+const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed"]
 const GROWTH := ["gather", "awaken", "spread"]
 const INSTANT := ["gather"]  # played on click; Awaken waits for a pick, the other cards for a hex
 const FACE := Vector2(300, 420)  # card face size (the frame PNGs at 1x)
@@ -49,6 +49,14 @@ const CARDS := {
 		"text": "Those landing here arrive with only [b]{undertow} resolve[/b]."},
 	"rockslide": {"element": "stone", "flavor": "“The hill lets go.”", "type": "HILLS",
 		"text": "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]{rockslide} resolve[/b]."},
+	"wisp": {"element": "mist", "flavor": "“Follow the light. It knows the way.”", "type": "A TOWN'S NEXT LAND",
+		"text": "A town about to work other land goes here instead."},
+	"dread": {"element": "mist", "flavor": "“Something watches from the trees.”", "type": "A SHAKEN TOWN",
+		"text": "A town at [b]{dread} resolve[/b] or less flees."},
+	"regrow": {"element": "bloom", "flavor": "“Nothing here is ever quite dead.”", "type": "SCARRED LAND",
+		"text": "This scar and every scar beside it grow wild again."},
+	"windseed": {"element": "bloom", "flavor": "“The wind remembers where to plant.”", "type": "WILD LAND",
+		"text": "A new root takes hold here."},
 }
 ## Each spirit as the player meets it (the select panel, the status line); {reach}, {range} and
 ## {damage} are filled from the trait's numbers in Rules (trait_text).
@@ -336,7 +344,7 @@ static func card(s: GameState, id: String) -> Dictionary:
 	var names := Rules.offer(s).map(func(p): return "[b]%s[/b]" % p.capitalize()) if id == "awaken" else []
 	var n := {"gather": Rules.GATHER_ENERGY, "awaken": Rules.AWAKEN_ENERGY, "spread": Rules.SPREAD_REACH,
 		"tremor": Rules.TREMOR_DAMAGE, "overgrow": Rules.OVERGROW_DAMAGE, "flood": Rules.FLOOD_DAMAGE,
-		"undertow": Rules.SHAKEN_RESOLVE, "rockslide": Rules.ROCKSLIDE_DAMAGE,
+		"undertow": Rules.SHAKEN_RESOLVE, "rockslide": Rules.ROCKSLIDE_DAMAGE, "dread": Rules.DREAD_AT,
 		"offer": " or ".join(names) if not names.is_empty() else "[b]none left[/b]"}
 	var c := {"title": id.capitalize(), "cost": -1, "flavor": d.flavor, "usable": false, "reason": "",
 		"type": d.type, "text": d.text.format(n)}

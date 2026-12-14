@@ -642,10 +642,101 @@ SCENES["rockslide"] = (
 
 
 
+def settler(x, y, s=1.0, col="#1a1614", lamp=False):
+    """A small settler silhouette walking right; `lamp`: a lantern in hand."""
+    g = (f'<g transform="translate({x} {y}) scale({s})" fill="{col}"><circle cx="0" cy="-15" r="2.6"/>'
+         '<path d="M-2.6 -12 L2.6 -12 L3.4 -3 L1.6 -3 L2.4 0 L0.8 0 L0 -3 L-0.8 0 L-2.4 0 L-1.6 -3 L-3.4 -3Z"/>'
+         '<path d="M2.4 -10 L5.4 -6" stroke="' + col + '" stroke-width="1.1"/></g>')
+    if lamp:
+        g += f'<circle cx="{x+5.6*s:.1f}" cy="{y-5.4*s:.1f}" r="{4*s:.1f}" fill="#ffcf7a" opacity="0.5" filter="url(#glow)"/><circle cx="{x+5.6*s:.1f}" cy="{y-5.4*s:.1f}" r="{1*s:.1f}" fill="#fff0c0"/>'
+    return g
+
+
+def cart(x, y, s=1.0):
+    return (f'<g transform="translate({x} {y}) scale({s})"><rect x="-10" y="-9" width="20" height="6" fill="#5a3f2d"/>'
+            '<path d="M-9 -9 C-6 -16 6 -16 9 -9Z" fill="#cbbd9e"/><path d="M10 -6 L18 -4" stroke="#3a2a1f" stroke-width="1.2"/>'
+            '<circle cx="-5" cy="-2" r="3" fill="none" stroke="#2a1c14" stroke-width="1.4"/><circle cx="5" cy="-2" r="3" fill="none" stroke="#2a1c14" stroke-width="1.4"/></g>')
+
+
+# Wisp: a foggy night; a pale light drifts off the path and the settlers follow it into the marsh.
+SCENES["wisp"] = (
+    sky([(0, "#0c1226"), (0.55, "#26304e"), (1, "#46506c")])
+    + clouds("#151b33", "#aab4dc", 83, h=100, lit_op=0.45, cover=-1.15)
+    + '<g filter="url(#blur1)"><path fill="#323b58" d="M-5 118 C40 104 90 108 140 114 C190 106 230 104 270 110 V150 H-5Z"/>'
+    + pines(range(-2, 270, 9), 118, 0.6, "#262e48") + '</g>'
+    + '<path fill="#2a3436" d="M-5 146 C60 138 170 136 270 142 V215 H-5Z"/>'
+    + '<path fill="#5a5040" opacity="0.8" d="M200 215 C190 186 176 164 160 146 L168 146 C186 164 204 186 222 215Z"/>'  # the path they leave
+    + '<path fill="#3a4a4a" opacity="0.7" d="M30 182 C60 172 110 176 130 186 C110 196 50 198 30 182Z"/>'  # marsh water
+    + '<path fill="#9fb8c8" opacity="0.25" d="M40 184 C70 178 104 180 122 186"/>'
+    + house(176, 140, 0.7) + house(196, 136, 0.6, 0, "#7d3a2c")
+    + settler(150, 176, 1.1, lamp=True) + settler(166, 184, 1.2) + settler(182, 194, 1.3, lamp=True)
+    + '<path d="M182 186 C150 178 120 162 92 150" fill="none" stroke="#d8f0ff" stroke-width="1" stroke-dasharray="2 6" opacity="0.6"/>'
+    + '<circle cx="88" cy="146" r="22" fill="#bfe6ff" opacity="0.35" filter="url(#glowBig)"/><circle cx="88" cy="146" r="7" fill="#e8f8ff" opacity="0.8" filter="url(#glow)"/><circle cx="88" cy="146" r="3" fill="#ffffff"/>'
+    + motes([(98, 154, 1.0), (108, 158, 0.8), (118, 162, 0.7), (76, 140, 0.8)], "#cfeeff", "#ffffff")
+    + spirit(40, 176, 0.72, "reach", "mist", light="right", rim="#e6e8ff", rune_col="#c8ccff")
+    + '<g filter="url(#fog)" fill="#d4daf0"><path opacity="0.5" d="M-10 160 C40 150 100 156 160 166 C200 172 240 170 270 168 L270 200 C200 204 120 200 -10 196Z"/>'
+    + '<path opacity="0.35" d="M60 120 C100 110 160 118 220 126 L220 140 C160 136 100 132 60 134Z"/></g>'
+    + finish())
+
+# Dread: a village at dusk under a vast shadow with ember eyes; the settlers flee with their carts.
+SCENES["dread"] = (
+    sky([(0, "#1a1424"), (0.5, "#4a2e3e"), (0.85, "#a0504a"), (1, "#d07a5a")])
+    + clouds("#24182a", "#e0907a", 59, h=110, lit_op=0.55)
+    + '<g opacity="0.85">' + spirit(132, 250, 1.55, "raise", "mist", eyes=3.0, light="back", rim="#e0907a", rune_col="#c8ccff") + '</g>'
+    + '<rect width="264" height="208" fill="#120c16" opacity="0.62"/>'
+    + "".join(f'<circle cx="{132 + ex * 1.55:.1f}" cy="{250 - 127 * 1.55:.1f}" r="9" fill="#ff8a3c" opacity="0.55" filter="url(#glow)"/><circle cx="{132 + ex * 1.55:.1f}" cy="{250 - 127 * 1.55:.1f}" r="2.6" fill="#ffe0b0"/>' for ex in (-4.6, 4.6))
+    + '<path fill="#2a2228" d="M-5 150 C60 142 170 142 270 148 V215 H-5Z"/>'
+    + house(70, 160, 1.1, 0, "#7d3a2c", lit=False) + house(98, 154, 0.9, 0, "#9c3a2c", lit=False) + house(124, 162, 1.15, -4, "#7d3a2c", lit=False)
+    + '<path fill="#4a3a34" opacity="0.8" d="M140 215 C160 190 196 172 270 168 L270 178 C206 182 172 196 156 215Z"/>'
+    + cart(176, 186, 1.2) + settler(196, 186, 1.2) + settler(214, 180, 1.1) + cart(236, 176, 1.0) + settler(254, 174, 1.0)
+    + settler(158, 194, 1.3)
+    + "".join(f'<path d="M{x} {y} q6 -3 12 0" fill="none" stroke="#c8a090" stroke-width="0.8" opacity="0.5"/>' for x, y in [(160, 188), (200, 182), (240, 172)])
+    + motes([(rnd(40, 220), rnd(40, 140), rnd(0.6, 1.2)) for _ in range(10)], "#3a2a44", "#8a7aa0")
+    + finish())
+
+# Regrow: scarred grey ground; where the spirit's hands touch it, green runs out in a ring and blooms.
+SCENES["regrow"] = (
+    sky([(0, "#1e2a3a"), (0.5, "#4a5a6a"), (1, "#a8a090")])
+    + clouds("#2a3444", "#d8d0b8", 67, h=100, lit_op=0.5)
+    + '<g filter="url(#blur1)"><path fill="#5a5c5a" d="M-5 112 C50 100 110 104 160 110 C200 104 240 102 270 106 V140 H-5Z"/></g>'
+    + '<path fill="#7a7468" filter="url(#soilTex)" d="M-5 132 C70 124 180 124 270 130 V215 H-5Z"/>'
+    + "".join(f'<path d="M{x} {y} l{rnd(-10, 10):.0f} {rnd(4, 9):.0f} l{rnd(-8, 8):.0f} {rnd(3, 7):.0f}" fill="none" stroke="#4a443e" stroke-width="1.1"/>' for x, y in [(20, 150), (40, 190), (220, 150), (244, 186), (200, 200), (30, 170), (250, 160)])
+    + '<ellipse cx="132" cy="178" rx="96" ry="26" fill="#4f8a34" filter="url(#grassTex)"/>'
+    + '<ellipse cx="132" cy="178" rx="96" ry="26" fill="none" stroke="#c8f08a" stroke-width="3" opacity="0.6" filter="url(#glow)"/>'
+    + '<ellipse cx="132" cy="178" rx="70" ry="18" fill="#6aa040" opacity="0.7" filter="url(#grassTex)"/>'
+    + blades(50, 214, 164, 198, 150, ["#6f9a3a", "#8aae4a", "#a6d070"])
+    + "".join(f'<g><circle cx="{x}" cy="{y}" r="2.4" fill="{c}"/><circle cx="{x}" cy="{y}" r="5" fill="{c}" opacity="0.35" filter="url(#glow)"/></g>'
+              for x, y, c in [(70, 182, "#f6a8c8"), (96, 192, "#fff1f6"), (180, 190, "#f6a8c8"), (196, 176, "#ffe08a"), (60, 172, "#ffe08a"), (160, 196, "#fff1f6"), (206, 186, "#f6a8c8")])
+    + spirit(132, 172, 0.82, "down", "bloom", light="back", rim="#c8f08a", rune_col="#f6a8c8")
+    + motes([(rnd(50, 214), rnd(150, 196), rnd(0.7, 1.3)) for _ in range(14)], "#c8f08a", "#f4ffe0")
+    + finish())
+
+# Windseed: a meadow at sunrise; the spirit blows a stream of glowing seeds, and far off a sapling takes root.
+SCENES["windseed"] = (
+    sky([(0, "#2a3a5a"), (0.5, "#8a8aa0"), (0.85, "#f0b880"), (1, "#f8d898")])
+    + clouds("#4a5070", "#ffe0b0", 47, h=100, lit_op=0.7)
+    + orb(40, 112, 14, "#fff0c0", halo=70, halo_op=0.85)
+    + '<g filter="url(#blur1)"><path fill="#7d8090" d="M-5 116 C50 104 120 108 170 114 C210 106 240 104 270 110 V140 H-5Z"/></g>'
+    + '<path fill="#7a9a4a" filter="url(#grassTex)" d="M-5 136 C70 126 180 126 270 132 V215 H-5Z"/>'
+    + '<path fill="#8aae55" filter="url(#grassTex)" d="M-5 170 C80 162 190 162 270 168 V215 H-5Z"/>'
+    + spirit(56, 184, 0.86, "reach", "bloom", light="left", rim="#ffe0b0", rune_col="#f6a8c8")
+    + "".join(f'<path d="{d}" fill="none" stroke="#fff0c0" stroke-width="1" opacity="0.5" stroke-dasharray="1 5"/>' for d in ["M150 96 C180 90 200 100 224 120", "M150 100 C176 110 196 124 226 134"])
+    + "".join(f'<g transform="translate({x:.0f} {y:.0f}) rotate({r:.0f})"><path d="M0 0 L0 -5" stroke="#fff6d8" stroke-width="0.6"/>'
+              + "".join(f'<path d="M0 -5 l{2.6*math.cos(k*0.9-2.2):.1f} {2.6*math.sin(k*0.9-2.2):.1f}" stroke="#fffbe8" stroke-width="0.5"/>' for k in range(6))
+              + '<circle cy="-5" r="3" fill="#ffe8a8" opacity="0.4" filter="url(#glow)"/></g>'
+              for x, y, r in [(150 + i * 9 + rnd(-4, 4), 100 + i * 3.2 + rnd(-8, 8), rnd(-30, 30)) for i in range(10)])
+    + '<g><path d="M232 140 L232 126" stroke="#4a6a2a" stroke-width="1.8"/><ellipse cx="228" cy="126" rx="5" ry="2.4" fill="#a6d060"/><ellipse cx="236" cy="122" rx="5" ry="2.4" fill="#bde070"/>'
+    + '<path d="M232 140 C226 146 220 150 212 152 M232 140 C238 146 244 150 252 152 M232 140 L232 152" fill="none" stroke="#ffb347" stroke-width="1.2" opacity="0.8"/>'
+    + '<circle cx="232" cy="130" r="12" fill="#ffe08a" opacity="0.35" filter="url(#glow)"/></g>'
+    + blades(-5, 270, 160, 206, 200, ["#6f9a3a", "#8aae4a", "#a6c060"])
+    + finish())
+
+
 def portraits():
     """The select screen's portraits, 360x200: each spirit at home, lit, larger than on a card."""
     global W, H
     W, H = 360, 200
+    R.seed(360)  # their own draws: adding a card scene doesn't move them
     out = {}
     # Moss: an old forest at dusk, light falling through the canopy, fireflies.
     out["moss"] = (

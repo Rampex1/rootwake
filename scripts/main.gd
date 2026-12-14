@@ -531,7 +531,12 @@ func _after() -> void:
 	var over := game.state.phase == GameState.Phase.OVER
 	markers.show_state(game.state, null if over else game.preview(), board.terrain)
 	if _armed != "" and _armed != "awaken":  # Awaken waits for a pick, not a hex
-		markers.show_targets(Rules.targets(game.state, Hud.action(_armed)), board.terrain)
+		var hexes := Rules.targets(game.state, Hud.action(_armed))
+		var names := {}
+		if _armed == "wisp":  # each target names the town that would follow
+			for c in hexes:
+				names[c] = "town %d" % Rules.wisp_town(game.state, c).id
+		markers.show_targets(hexes, board.terrain, names)
 	hud.set_armed(_armed)
 	hud.show_game(game)
 	_update_info()

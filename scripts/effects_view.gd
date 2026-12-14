@@ -11,6 +11,7 @@ extends Node3D
 
 const Hex = preload("res://scripts/hex.gd")
 const Rules = preload("res://scripts/rules.gd")
+const MapData = preload("res://scripts/map_data.gd")
 const GameState = preload("res://scripts/game_state.gd")
 const Island = preload("res://scripts/island.gd")
 const Assets = preload("res://scripts/assets.gd")
@@ -29,7 +30,8 @@ const SHAKE := 0.06  # camera offset at the start of a shake (world units at the
 ## The light flash each kind casts on the terrain (text casts none).
 const FLASH := {"motes": Color("ffd36a"), "ring": Color("ffd36a"), "tremor": Color("ffb347"),
 	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff"),
-	"thicket": Color("c0e07a"), "undertow": Color("4aa8e0"), "rockslide": Color("ffb347")}
+	"thicket": Color("c0e07a"), "undertow": Color("4aa8e0"), "rockslide": Color("ffb347"),
+	"wisp": Color("cfeeff"), "dread": Color("9a6ab0"), "regrow": Color("a6e07a"), "windseed": Color("fff0c0")}
 const AFTERSHOCK_DELAY := 0.35  # the shock reaches a town this long after the play lands
 const AMBER := Color("ffb347")
 
@@ -43,7 +45,8 @@ var _shake: Tween
 
 
 ## What one play shows, in order: the card's effect, then each town's loss. Entries:
-## {kind: motes|ring|tremor|sprout|mist|flood|thicket|undertow|rockslide|aftershock|text, hex, hexes, text, color}. `before` is the state
+## {kind: motes|ring|tremor|sprout|mist|flood|thicket|undertow|rockslide|wisp|dread|regrow|windseed|aftershock|text,
+## hex, hexes, text, color}. `before` is the state
 ## before the play (a clone), `after` the state after it; neither is changed.
 static func plan(before: GameState, after: GameState, action: Dictionary) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
@@ -93,6 +96,19 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
 			hexes.sort()
 			out.append(_e("rockslide", c, hexes, "", AMBER))
+		"wisp":  # the light drifts from where the town meant to work to where it will
+			var t: Dictionary = Rules.wisp_town(before, c)
+			out.append(_e("wisp", c, [t.intent.target, c], "", MIST))
+			out.append(_e("text", c, [], "follows", MIST))
+		"dread":
+			out.append(_e("dread", c, [], "", Color("9a6ab0")))
+			out.append(_e("text", c, [], "flees", Color("c8b0e0")))
+		"regrow":
+			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return before.map.surface.get(h) == MapData.Surface.SCARRED)
+			hexes.sort()
+			out.append(_e("regrow", c, hexes, "", GREEN))
+		"windseed":
+			out.append(_e("windseed", c, [], "", GREEN))
 	for ev in after.events.slice(before.events.size()):  # Cairn's Aftershock reaching a town
 		if ev.begins_with("aftershock hits town "):
 			out.append(_e("aftershock", after.towns[int(ev.trim_prefix("aftershock hits town "))].home, [], "", AMBER))
@@ -257,6 +273,27 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 			_dust(terrain, e.hex)
 			if cam != null and not reduced:
 				shake(cam)
+		"wisp":  # a pale light drifts from the old target to the new; sparks where it settles
+			var a := ground(terrain, e.hexes[0], 0.5)
+			var b := ground(terrain, e.hexes[1], 0.5)
+			var m := _mark(a, Color("dff4ff"), GLOW, 0.7, 0.7, 1.8)
+			m.set_meta("part", "wisp")
+			m.create_tween().tween_property(m, "position", b, 1.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			_burst(b, Color("cfeeff"), 14, 0.9, Vector3.UP, 60.0, Vector2(0.2, 0.5), -0.2, 0.05, SPARK, 1.1).set_meta("part", "wisp glow")
+		"dread":  # a dark pulse spreads from the town; shadow motes rise around it
+			var at := ground(terrain, e.hex, 0.08)
+			_mark(at, Color("2a1830"), RING, 0.4, 2.2, 1.4).set_meta("part", "dread")
+			_burst(at + Vector3(0, 0.4, 0), Color("3a2a44"), 22, 1.4, Vector3.UP, 50.0, Vector2(0.3, 0.8), -0.3, 0.12, GLOW).set_meta("part", "shadow")
+		"regrow":  # green runs out over each scar in turn, leaves springing up
+			for i in e.hexes.size():
+				var at := ground(terrain, e.hexes[i], 0.06)
+				var d := 0.15 * float(i)
+				_mark(at, GREEN, RING, 0.3, 1.4, 0.9, d).set_meta("part", "regrow")
+				_burst(at + Vector3(0, 0.1, 0), Color("7fc45a"), 14, 1.0, Vector3.UP, 60.0, Vector2(0.3, 0.8), -0.8, 0.07, LEAF, d).set_meta("part", "leaf")
+		"windseed":  # glowing seeds drift down, then the new root's ring
+			var at := ground(terrain, e.hex, 0.06)
+			_burst(at + Vector3(0, 1.2, 0), Color("fff0c0"), 20, 1.2, Vector3.DOWN, 40.0, Vector2(0.3, 0.7), 0.4, 0.05, SPARK).set_meta("part", "seeds")
+			_mark(at, GREEN, RING, 0.3, 1.5, 0.9, 0.5).set_meta("part", "windseed")
 		"text":
 			_text(ground(terrain, e.hex, 0.9), e.hex, e.text, e.color)
 
