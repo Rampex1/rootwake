@@ -283,8 +283,8 @@ static func _offer(s: GameState) -> Array:
 static func actions(s: GameState) -> Array:
 	var near := {}
 	var reach: int = Rules.SPREAD_REACH
-	for id in Rules.POWERS:
-		reach = maxi(reach, Rules.POWERS[id].get("reach", 0))
+	for id in s.powers:  # the powers owned (D2b: Undertow's reach 4 would slow every spirit); _scan stays independent
+		reach = maxi(reach, Rules.POWERS.get(id, {}).get("reach", 0))
 	if s.spirit == "tide":  # River reach: powers reach farther along rivers (not for the others: slower)
 		if _river_reach < 0:
 			_river_reach = (Rules as Script).get_script_constant_map().get("RIVER_REACH", 4)

@@ -12,9 +12,14 @@ const SOIL := [Island.T.FOREST, Island.T.MEADOW, Island.T.HILLS]
 var fails := 0
 var _offer_missing := false
 
-const MOSS_START := ["tremor", "overgrow"]  # Rules.SPIRITS.moss.start
+const MOSS_START := ["overgrow", "thicket"]  # Rules.SPIRITS.moss.start (D2b)
 const SPIRIT_IDS := ["moss", "tide", "cairn"]  # D2a: Rules.SPIRITS keys, in order
-const SPIRIT_STARTS := {"moss": ["tremor", "overgrow"], "tide": ["flood", "mist"], "cairn": ["tremor", "mist"]}
+const SPIRIT_STARTS := {"moss": ["overgrow", "thicket"], "tide": ["flood", "undertow"], "cairn": ["tremor", "rockslide"]}  # D2b kits
+const TREMOR_OVERGROW := ["tremor", "overgrow"]  # fixtures that play Tremor and Overgrow get them explicitly (not a spirit's kit)
+## D2b: every power, in Rules.POWERS order, with its cost and reach.
+const D2B_POWERS := {"tremor": {"cost": 1, "reach": 2}, "overgrow": {"cost": 2, "reach": 2}, "mist": {"cost": 1, "reach": 2},
+	"flood": {"cost": 3, "reach": 2}, "thicket": {"cost": 1, "reach": 2}, "undertow": {"cost": 1, "reach": 4},
+	"rockslide": {"cost": 2, "reach": 2}}
 const NEED_PICK := "choose a power to awaken"  # Rules.NEED_PICK
 
 
@@ -96,7 +101,7 @@ func _init() -> void:
 	check(sp is Dictionary and sp.keys() == SPIRIT_IDS, "D2a: SPIRITS keys are moss, tide, cairn in that order (got %s)" % [sp])
 	for id in SPIRIT_STARTS:
 		check(sp is Dictionary and sp.get(id) is Dictionary and sp[id].get("start") == SPIRIT_STARTS[id],
-			"D2a: SPIRITS.%s.start is %s (got %s)" % [id, SPIRIT_STARTS[id], sp.get(id) if sp is Dictionary else sp])
+			"D2b: SPIRITS.%s.start is %s (got %s)" % [id, SPIRIT_STARTS[id], sp.get(id) if sp is Dictionary else sp])
 	check(_rc("OFFER") == 3, "OFFER (got %s)" % [_rc("OFFER")])
 	check(_rc("NEED_PICK") == NEED_PICK, "NEED_PICK (got %s)" % [_rc("NEED_PICK")])
 	check(_rc("START_POWERS") == null and _rc("DRAFT") == null, "START_POWERS and DRAFT are gone")
@@ -132,7 +137,7 @@ func _init() -> void:
 		check(st.phase == GameState.Phase.GROWTH, "start phase GROWTH (seed %d)" % s)
 		check(st.result == GameState.Result.NONE, "start result NONE (seed %d)" % s)
 		check(st.energy == 2, "start energy 2 (seed %d)" % s)
-		check(st.powers == ["tremor", "overgrow"], "start powers (seed %d)" % s)
+		check(st.powers == MOSS_START, "start powers are Moss's kit %s (seed %d, got %s)" % [MOSS_START, s, st.powers])
 		check(st.used.is_empty(), "start used empty (seed %d)" % s)
 		check(st.get("spirit") == "moss", "start spirit moss (seed %d, got %s)" % [s, st.get("spirit")])
 		check(not "draft" in st, "a GameState has no draft (seed %d)" % s)
@@ -566,6 +571,7 @@ func _init() -> void:
 	_test_save()
 	_test_draft()
 	_test_spirits()
+	_test_starters()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1334,7 +1340,8 @@ func _g2_review() -> void:
 # --- G3: the spirit's side (growth, powers, resolve, end check, income) and the Game session ---
 
 const Game = preload("res://scripts/game.gd")
-const ALL_POWERS := ["tremor", "overgrow", "mist", "flood"]
+const ALL_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]  # D2b: the 7, in POWERS order
+const PLAYTEST_CORE := ["tremor", "overgrow", "mist", "flood"]  # Game._playtest_ok's fixed core: each has a target in a playtest
 
 
 func _test_g3() -> void:
@@ -1453,8 +1460,7 @@ func _g3_refused(g: Game, action: Dictionary, label: String) -> void:
 func _g3_consts() -> void:
 	check(Rules.GATHER_ENERGY == 3 and Rules.AWAKEN_ENERGY == 1 and Rules.RANGE == 2, "GATHER_ENERGY, AWAKEN_ENERGY, RANGE")
 	check(Rules.TREMOR_DAMAGE == 2 and Rules.FLOOD_DAMAGE == 2 and Rules.OVERGROW_DAMAGE == 1, "power damages")
-	check(Rules.POWERS == {"tremor": {"cost": 1, "reach": Rules.RANGE}, "overgrow": {"cost": 2, "reach": Rules.RANGE},
-		"mist": {"cost": 1, "reach": Rules.RANGE}, "flood": {"cost": 3, "reach": Rules.RANGE}}, "POWERS costs and reaches (got %s)" % [Rules.POWERS])
+	check(Rules.POWERS == D2B_POWERS, "POWERS costs and reaches are the 7 of D2b (got %s)" % [Rules.POWERS])
 
 
 # 1. phases
@@ -1463,7 +1469,7 @@ func _g3_phases() -> void:
 	Rules.new_town(s, HOME)
 	s.roots[Vector2i(1, 0)] = true
 	s.energy = 5
-	s.powers.assign(MOSS_START)
+	s.powers.assign(TREMOR_OVERGROW)
 	check(s.phase == GameState.Phase.GROWTH, "fixture: phase GROWTH")
 	check(Rules.legal(s, _pw("tremor", HOME)) != "", "a power is refused in GROWTH")
 	check(Rules.legal(s, _gather()) == "", "gather is legal in GROWTH")
@@ -1498,7 +1504,7 @@ func _g3_spread_map() -> GameState:
 	_put(s, Vector2i(1, -1), MapData.Kind.FARM, MapData.State.RUINED)
 	s.map.surface[Vector2i(1, -1)] = MapData.Surface.NATURAL
 	s.energy = 2
-	s.powers.assign(MOSS_START)
+	s.powers.assign(TREMOR_OVERGROW)
 	return s
 
 
@@ -1511,17 +1517,33 @@ func _g3_growth() -> void:
 	check(not s.events.is_empty(), "gather: an event is logged")
 
 	var a := _g3_spread_map()
-	check(Rules.legal(a, _awaken("mist")) == "", "fixture: awaken Mist legal (got %s)" % Rules.legal(a, _awaken("mist")))
-	if Rules.legal(a, _awaken("mist")) == "":
-		Rules.apply(a, _awaken("mist"))
-	check(a.powers == ["tremor", "overgrow", "mist"], "awaken: the pick moves to powers (got %s)" % [a.powers])
+	var o := _offer(a)
+	var p0: String = o[0] if not o.is_empty() else "mist"
+	check(Rules.legal(a, _awaken(p0)) == "", "fixture: awaken the first offer %s legal (got %s)" % [p0, Rules.legal(a, _awaken(p0))])
+	if Rules.legal(a, _awaken(p0)) == "":
+		Rules.apply(a, _awaken(p0))
+	check(a.powers == TREMOR_OVERGROW + [p0], "awaken: the pick moves to powers (got %s)" % [a.powers])
 	check(a.energy == 3, "awaken: +1 energy (got %d)" % a.energy)
 	check(a.phase == GameState.Phase.POWERS, "awaken: phase POWERS")
-	a.phase = GameState.Phase.GROWTH
-	check(_offer(a) == ["flood"], "awaken: Flood is the only power left on offer (got %s)" % [_offer(a)])
-	if Rules.legal(a, _awaken("flood")) == "":
-		Rules.apply(a, _awaken("flood"))
-	check(a.powers == ["tremor", "overgrow", "mist", "flood"], "awaken twice: flood gained, every power owned (got %s)" % [a.powers])
+	for i in Rules.POWERS.size():  # awaken the first offer until nothing is left
+		a.phase = GameState.Phase.GROWTH
+		var left: Array = Rules.POWERS.keys().filter(func(p): return not p in a.powers)
+		if left.is_empty():
+			break
+		var oi := _offer(a)
+		check(oi.size() == mini(Rules.OFFER, left.size()) and oi.all(func(p): return p in left),
+			"awaken: the offer is %d of the powers not owned %s (got %s)" % [mini(Rules.OFFER, left.size()), left, oi])
+		if left.size() == 1:
+			check(oi == left, "awaken: the last power left, %s, is the only one on offer (got %s)" % [left, oi])
+		if oi.is_empty() or Rules.legal(a, _awaken(oi[0])) != "":
+			break
+		Rules.apply(a, _awaken(oi[0]))
+		check(a.powers.back() == oi[0], "awaken: %s gained (got %s)" % [oi[0], a.powers])
+	var every: Array = a.powers.duplicate()
+	every.sort()
+	var want_all: Array = Rules.POWERS.keys()
+	want_all.sort()
+	check(every == want_all, "awaken until none left: every power owned once (got %s)" % [a.powers])
 	a.phase = GameState.Phase.GROWTH
 	check(Rules.legal(a, _awaken()) == "no powers left to awaken", "awaken refused with every power owned (got %s)" % Rules.legal(a, _awaken()))
 	check(Rules.legal(a, _gather()) == "", "fixture: gather still legal then")
@@ -1555,7 +1577,7 @@ func _g3_growth() -> void:
 # 3. power refusals
 func _g3_power_refusals() -> void:
 	var s := _g3_town_map()
-	s.powers.assign(MOSS_START)
+	s.powers.assign(TREMOR_OVERGROW)
 	var g: Game = _g3_game(s)
 	check(Rules.legal(g.state, _pw("tremor", HOME)) == "", "fixture: tremor on HOME legal")
 	check(Rules.legal(g.state, _pw("overgrow", Vector2i(0, 1))) == "", "fixture: overgrow on the farm legal")
@@ -3207,7 +3229,9 @@ func _ce_gather(E: Variant) -> void:
 # 2. awaken: motes, "+1 energy", "<Power> awakens" (the power picked, whichever of the offer it is)
 func _ce_awaken(E: Variant) -> void:
 	var roots: Array = [Vector2i(-1, 1), Vector2i(0, 0)]
-	for p in ["mist", "flood"]:
+	var o := _offer(_g3_spread_map())
+	check(o.size() >= 2, "effects fixture: the spread map has two or more powers on offer (got %s)" % [o])
+	for p in o:
 		var s := _g3_spread_map()
 		_ce_match(_ce_run(E, s, _awaken(p)), [_ce_e("motes", null, roots),
 			_ce_e("text", roots[0], [], "+%d energy" % Rules.AWAKEN_ENERGY),
@@ -3365,7 +3389,7 @@ func _test_playtest() -> void:
 		g2.call("start_playtest", sd)
 		check(g2.state.digest() == s.digest(), "playtest is deterministic (seed %d)" % sd)
 		check(g.act(_gather()), "playtest: Gather plays (seed %d, refusal %s)" % [sd, g.refusal])
-		for id in ALL_POWERS:
+		for id in PLAYTEST_CORE:
 			check(not Rules.targets(s, {"type": "power", "id": id}).is_empty(), "playtest after Gather: %s has a target (seed %d)" % [id, sd])
 		var floods := Rules.targets(s, {"type": "power", "id": "flood"})
 		check(floods.any(func(c): return s.owner.has(c) or Hex.neighbors(c).any(func(q): return s.owner.has(q))),
@@ -3654,7 +3678,7 @@ func _test_cast_plan() -> void:
 	# no other entry has `from`
 	var all: Array = []
 	all.append_array(_ce_run(E, _g3_spread_map(), _gather()))
-	all.append_array(_ce_run(E, _g3_spread_map(), _awaken("mist")))
+	all.append_array(_ce_run(E, _g3_spread_map(), _awaken_first(_g3_spread_map())))
 	all.append_array(_ce_run(E, _g3_town_map(), _pw("tremor", HOME)))
 	all.append_array(_ce_run(E, _g3_over_map(), _pw("overgrow", Vector2i(1, 0))))
 	all.append_array(_ce_run(E, _g3_town_map(), _pw("mist", HOME)))
@@ -3885,7 +3909,11 @@ func _test_draft() -> void:
 func _dr_offer() -> void:
 	var s: GameState = Rules.new_game(7)
 	var o := _offer(s)
-	check(o.size() == 2 and "mist" in o and "flood" in o, "offer: a fresh game offers Mist and Flood (got %s)" % [o])
+	var o_set := {}
+	for p in o:
+		o_set[p] = true
+	check(o.size() == Rules.OFFER and o_set.size() == Rules.OFFER and o.all(func(p): return Rules.POWERS.has(p)),
+		"offer: a fresh game offers 3 distinct powers (got %s)" % [o])
 	check(o.all(func(p): return not p in s.powers), "offer: nothing on offer is owned (got %s)" % [o])
 	check(o.is_typed() and o.get_typed_builtin() == TYPE_STRING, "offer: an Array[String]")
 	var d := s.digest()
@@ -3901,7 +3929,7 @@ func _dr_offer() -> void:
 	for p in o3:
 		distinct[p] = true
 	check(o3.size() == 3 and distinct.size() == 3 and o3.all(func(p): return Rules.POWERS.has(p)),
-		"offer: with nothing owned, 3 distinct powers of the 4 (got %s)" % [o3])
+		"offer: with nothing owned, 3 distinct powers of the 7 (got %s)" % [o3])
 
 	var full: GameState = Rules.new_game(7)
 	full.powers.assign(Rules.POWERS.keys())
@@ -3919,11 +3947,19 @@ func _dr_offer() -> void:
 # offer: shuffled, not sorted: the order differs between seeds and between turns
 func _dr_offer_varies() -> void:
 	var orders := {}
+	var fresh_sets := {}
+	var unsorted := false
 	var sets := {}
 	var turn_differs := false
 	for sd in 100:
 		var s: GameState = Rules.new_game(sd)
-		orders[str(_offer(s))] = true
+		var o := _offer(s)
+		orders[str(o)] = true
+		var so := o.duplicate()
+		so.sort()
+		fresh_sets[str(so)] = true
+		if so != o:
+			unsorted = true
 		var t := s.clone()
 		t.turn = 2
 		if _offer(t) != _offer(s):
@@ -3933,7 +3969,9 @@ func _dr_offer_varies() -> void:
 		var o3 := _offer(e)
 		o3.sort()
 		sets[str(o3)] = true
-	check(orders.size() == 2, "offer: across seeds 0-99 Mist and Flood come in both orders (got %s)" % [orders.keys()])
+	check(unsorted, "offer: for some seed in 0-99 a fresh game's offer isn't in sorted order (shuffled, not sorted)")
+	check(orders.size() > fresh_sets.size(), "offer: across seeds 0-99 some fresh offer comes in more than one order (%d orders of %d sets)" % [orders.size(), fresh_sets.size()])
+	check(fresh_sets.size() > 1, "offer: across seeds 0-99 which 3 a fresh game offers varies (got %s)" % [fresh_sets.keys()])
 	check(turn_differs, "offer: for some seed in 0-99 the offer differs between turns 1 and 2")
 	check(sets.size() > 1, "offer: with nothing owned, which 3 are offered varies by seed (shuffled before the cut; got %s)" % [sets.keys()])
 
@@ -3947,15 +3985,20 @@ func _dr_awaken_legal() -> void:
 
 	var s: GameState = Rules.new_game(7)
 	check(Rules.legal(s, _awaken()) == NEED_PICK, "awaken: no pick -> NEED_PICK (got %s)" % Rules.legal(s, _awaken()))
-	for p in ["tremor", "overgrow", "nope"]:
+	for p in Array(s.powers) + ["nope"]:
 		check(Rules.legal(s, _awaken(p)) == "not on offer", "awaken: pick %s (owned or unknown) -> not on offer (got %s)" % [p, Rules.legal(s, _awaken(p))])
+	var so := _offer(s)
+	var s_left: Array = Rules.POWERS.keys().filter(func(p): return not p in s.powers and not p in so)
+	check(s_left.size() == Rules.POWERS.size() - s.powers.size() - Rules.OFFER, "awaken fixture: a fresh game has %d powers neither owned nor on offer (got %s)" % [Rules.POWERS.size() - s.powers.size() - Rules.OFFER, s_left])
+	for p in s_left:
+		check(Rules.legal(s, _awaken(p)) == "not on offer", "awaken: %s, not owned and not on offer in a fresh game -> not on offer (got %s)" % [p, Rules.legal(s, _awaken(p))])
 	var e: GameState = Rules.new_game(7)
 	e.powers.clear()
 	var o3 := _offer(e)
 	var left: Array = Rules.POWERS.keys().filter(func(p): return not p in o3)
-	check(left.size() == 1, "awaken fixture: one power not owned and not on offer (got %s)" % [left])
-	if left.size() == 1:
-		check(Rules.legal(e, _awaken(left[0])) == "not on offer", "awaken: a power not owned but not on offer -> not on offer (got %s)" % Rules.legal(e, _awaken(left[0])))
+	check(left.size() == Rules.POWERS.size() - Rules.OFFER, "awaken fixture: nothing owned, %d powers not on offer (got %s)" % [Rules.POWERS.size() - Rules.OFFER, left])
+	for p in left:
+		check(Rules.legal(e, _awaken(p)) == "not on offer", "awaken: %s, not owned but not on offer -> not on offer (got %s)" % [p, Rules.legal(e, _awaken(p))])
 
 	for p in _offer(s):
 		var a := s.clone()
@@ -3971,7 +4014,7 @@ func _dr_awaken_legal() -> void:
 	g.start(7)
 	_g3_refused(g, _awaken(), "Game: a pick-less Awaken")
 	check(g.refusal == NEED_PICK, "Game: a pick-less Awaken is refused with NEED_PICK (got %s)" % g.refusal)
-	_g3_refused(g, _awaken("tremor"), "Game: Awaken an owned power")
+	_g3_refused(g, _awaken(g.state.powers[0]), "Game: Awaken an owned power (%s)" % g.state.powers[0])
 
 
 # GameState.spirit; SPIRITS; new_game and Game.start take the spirit
@@ -4001,11 +4044,12 @@ func _dr_state() -> void:
 	check(u.get("spirit") == "tide", "copy_from copies the spirit")
 
 
-# reach: every power has one; a target one hex beyond it is refused out of range, naming the reach
+# reach: every power has its own; a target one hex beyond it is refused out of range, naming the reach
 func _dr_reach() -> void:
 	for id in Rules.POWERS:
-		check(Rules.POWERS[id].get("reach") == Rules.RANGE, "POWERS.%s.reach is RANGE (got %s)" % [id, Rules.POWERS[id].get("reach")])
-	var s := _g4_range_map()
+		var want: Variant = D2B_POWERS.get(id, {}).get("reach")
+		check(Rules.POWERS[id].get("reach") == want, "POWERS.%s.reach is its own reach %s (got %s)" % [id, want, Rules.POWERS[id].get("reach")])
+	var s := _dr_reach_map()
 	var root: Vector2i = s.roots.keys()[0]
 	check(s.roots.size() == 1, "reach fixture: one root")
 	for id in Rules.POWERS:
@@ -4023,6 +4067,19 @@ func _dr_reach() -> void:
 			check("out of range" in why and str(reach) in why, "%s on %s, %d from the root: out of range naming reach %d (got %s)" % [id, c, reach + 1, reach, why])
 		for c in at:
 			check(not "out of range" in Rules.legal(s, _pw(id, c)), "%s on %s, %d from the root: not out of range" % [id, c, reach])
+
+
+## Meadows within 6 of (0, 0) (an OCEAN ring at 7), the only root (0, 0) FOREST; ready (every power, energy 10).
+## (D2b: Undertow's reach 4 needs hexes 4 and 5 from the root.)
+func _dr_reach_map() -> GameState:
+	var rows := {}
+	for c in Hex.spiral(Vector2i.ZERO, 6):
+		rows[c] = MEADOW
+	rows[Vector2i.ZERO] = FOREST
+	var s := _tiny(rows)
+	s.roots[Vector2i.ZERO] = true
+	_g3_ready(s)
+	return s
 
 
 # damage: a town that left takes no more damage, logs nothing, leaves once
@@ -4362,3 +4419,480 @@ func _sp2_aftershock_preview() -> void:
 	var p: int = g.preview().digest()
 	check(g.end_turn(), "preview fixture: End turn")
 	check(g.state.digest() == p, "Aftershock: preview == outcome after a Cairn play")
+
+
+# --- D2b: the real starter kits (Moss Overgrow + Thicket, Tide Flood + Undertow, Cairn Tremor + Rockslide) ---
+
+var _d2b_missing := {}  # power id -> reported missing from Rules.POWERS
+
+
+func _test_starters() -> void:
+	_st_kits()
+	_st_thicket_legal()
+	_st_thicket_blocks()
+	_st_thicket_landing()
+	_st_thicket_consistency()
+	_st_undertow_legal()
+	_st_undertow_arrival()
+	_st_undertow_redirect()
+	_st_rockslide_legal()
+	_st_rockslide_effect()
+	_st_rockslide_aftershock()
+	_st_reach_cost()
+	_st_saves()
+
+
+## Rules.POWERS has id (one FAIL per missing id), so legal / cost never index a power that isn't there.
+func _d2b_power(id: String) -> bool:
+	if Rules.POWERS.has(id):
+		return true
+	if not _d2b_missing.has(id):
+		_d2b_missing[id] = true
+		check(false, "D2b: Rules.POWERS has %s (the rest of its tests need it)" % id)
+	return false
+
+
+## s.thickets ({} before GameState has the field; reached by name so this file compiles without it).
+func _thk(s: GameState) -> Dictionary:
+	var v: Variant = s.get("thickets")
+	return v if v is Dictionary else {}
+
+
+# kits: the 7 powers, the new consts and field; each spirit starts with its kit; Awaken offers 3 of the 5 it doesn't own
+func _st_kits() -> void:
+	check(Rules.POWERS.keys() == D2B_POWERS.keys(), "D2b: POWERS holds the 7 in order %s (got %s)" % [D2B_POWERS.keys(), Rules.POWERS.keys()])
+	for id in D2B_POWERS:
+		check(Rules.POWERS.get(id) == D2B_POWERS[id], "D2b: POWERS.%s is %s (got %s)" % [id, D2B_POWERS[id], Rules.POWERS.get(id)])
+	check(_rc("THICKET_TURNS") == 1, "D2b: THICKET_TURNS 1 (got %s)" % [_rc("THICKET_TURNS")])
+	check(_rc("SHAKEN_RESOLVE") == 3, "D2b: SHAKEN_RESOLVE 3 (got %s)" % [_rc("SHAKEN_RESOLVE")])
+	check(_rc("ROCKSLIDE_DAMAGE") == 1, "D2b: ROCKSLIDE_DAMAGE 1 (got %s)" % [_rc("ROCKSLIDE_DAMAGE")])
+	check("thickets" in GameState.FIELDS, "D2b: GameState.FIELDS has thickets (got %s)" % [GameState.FIELDS])
+	var fresh: Variant = GameState.new().get("thickets")
+	check(fresh is Dictionary and fresh.is_empty(), "D2b: a new GameState's thickets is an empty Dictionary (got %s)" % [fresh])
+	if not _has_spirits():
+		return
+	for id in SPIRIT_IDS:
+		var g := Game.new()
+		g.start(7, id)
+		check(g.state.powers == SPIRIT_STARTS[id], "D2b: Game.start(7, %s) owns %s (got %s)" % [id, SPIRIT_STARTS[id], g.state.powers])
+		var pool: Array = Rules.POWERS.keys().filter(func(p): return not p in SPIRIT_STARTS[id])
+		pool.sort()
+		check(pool.size() == 5, "D2b: %s doesn't own 5 of the powers (got %s)" % [id, pool])
+		var seen := {}
+		var bad := []
+		for sd in 30:
+			var s: GameState = Rules.new_game(sd, id)
+			var o := _offer(s)
+			var distinct := {}
+			for p in o:
+				distinct[p] = true
+				seen[p] = true
+			if o.size() != Rules.OFFER or distinct.size() != Rules.OFFER or not o.all(func(p): return p in pool):
+				bad.append([sd, o])
+		check(bad.is_empty(), "D2b: a fresh %s game offers 3 distinct of the 5 it doesn't own %s (seeds 0-29; bad %s)" % [id, pool, bad])
+		var got: Array = seen.keys()
+		got.sort()
+		check(got == pool, "D2b: across seeds 0-29 %s's offer draws on all 5 it doesn't own %s (got %s)" % [id, pool, got])
+
+
+## Thicket (no towns, the last wave still to come): (0, 0) FOREST, the only root; wild soil (1, 0), (2, 0) MEADOW, (-2, 1) FOREST, (0, -2) HILLS (1-2 away);
+## (3, 0) MEADOW wild, 3 away; (-1, 0) MEADOW CLEARED; (0, -1) MEADOW FARMLAND; (1, -1) MEADOW with a ruined farm on
+## NATURAL ground; (-1, 1) MEADOW with a pending landing; (0, 1) BEACH; (1, 1) MARSH; (2, -1) MOUNTAIN; (-2, 0) OCEAN.
+## Ready (every power, energy 10).
+func _st_thicket_map() -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(-2, 1): FOREST,
+		Vector2i(0, -2): HILLS, Vector2i(3, 0): MEADOW, Vector2i(-1, 0): MEADOW, Vector2i(0, -1): MEADOW,
+		Vector2i(1, -1): MEADOW, Vector2i(-1, 1): MEADOW, Vector2i(0, 1): BEACH, Vector2i(1, 1): Island.T.MARSH,
+		Vector2i(2, -1): Island.T.MOUNTAIN})
+	s.roots[Vector2i(0, 0)] = true
+	s.map.surface[Vector2i(-1, 0)] = MapData.Surface.CLEARED
+	s.map.surface[Vector2i(0, -1)] = MapData.Surface.FARMLAND
+	_put(s, Vector2i(1, -1), MapData.Kind.FARM, MapData.State.RUINED)
+	s.map.surface[Vector2i(1, -1)] = MapData.Surface.NATURAL
+	s.landings.append({"hex": Vector2i(-1, 1)})
+	s.next_wave = Rules.WAVES.size() - 1  # a wave still to come: no town is no win yet
+	_g3_ready(s)
+	return s
+
+
+# Thicket's targets: wild soil (a rooted one too) within 2; its refusals; the effect (no hit, the map unchanged)
+func _st_thicket_legal() -> void:
+	if not _d2b_power("thicket"):
+		return
+	var s := _st_thicket_map()
+	check(s.map.terrain.get(Vector2i(-2, 0)) == Island.T.OCEAN and Hex.distance(Vector2i.ZERO, Vector2i(-2, 0)) == 2, "thicket fixture: (-2, 0) is OCEAN, 2 away")
+	for c in [Vector2i(1, 0), Vector2i(2, 0), Vector2i(-2, 1), Vector2i(0, -2), Vector2i(0, 0)]:
+		var why := Rules.legal(s, _pw("thicket", c))
+		check(why == "", "D2b: Thicket legal on wild %s %s%s (got '%s')" % [Island.NAMES[s.map.terrain[c]], c, " (rooted)" if s.roots.has(c) else "", why])
+	var wild := "thicket targets wild land"
+	var bad := {Vector2i(-1, 0): "cleared land", Vector2i(0, -1): "farmed land", Vector2i(1, -1): "an improved hex (a ruin on NATURAL ground)",
+		Vector2i(0, 1): "BEACH", Vector2i(1, 1): "MARSH", Vector2i(2, -1): "MOUNTAIN", Vector2i(-2, 0): "OCEAN"}
+	for c in bad:
+		var why := Rules.legal(s, _pw("thicket", c))
+		check(why == wild, "D2b: Thicket on %s %s refused '%s' (got '%s')" % [bad[c], c, wild, why])
+	var why := Rules.legal(s, _pw("thicket", Vector2i(-1, 1)))
+	check(why == "settlers are landing there", "D2b: Thicket on a pending landing's hex refused 'settlers are landing there' (got '%s')" % why)
+	why = Rules.legal(s, _pw("thicket", Vector2i(3, 0)))
+	check("out of range" in why and "within 2" in why, "D2b: Thicket on wild meadow 3 from the root refused out of range, within 2 (got '%s')" % why)
+	var town := s.clone()
+	town.map.terrain[Vector2i(1, 0)] = MEADOW
+	Rules.new_town(town, Vector2i(1, 0))
+	why = Rules.legal(town, _pw("thicket", Vector2i(1, 0)))
+	check(why == wild, "D2b: Thicket on a town's village refused '%s' (got '%s')" % [wild, why])
+
+	Rules.apply(s, _pw("thicket", Vector2i(1, 0)))
+	check(_thk(s) == {Vector2i(1, 0): 2}, "D2b: Thicket played on turn 1: thickets[(1, 0)] == 2 (turn + THICKET_TURNS) (got %s)" % [_thk(s)])
+	check(s.energy == 9 and s.used == ["thicket"], "D2b: Thicket pays 1 and is marked used (energy %d, used %s)" % [s.energy, s.used])
+	check(s.map.surface[Vector2i(1, 0)] == MapData.Surface.NATURAL and not s.map.improvements.has(Vector2i(1, 0)), "D2b: Thicket leaves the hex's ground alone")
+	check(s.events.has("thicket on (1, 0)"), "D2b: Thicket logs 'thicket on (1, 0)' (events %s)" % [s.events])
+	why = Rules.legal(s, _pw("thicket", Vector2i(1, 0)))
+	check(why == "already a thicket", "D2b: Thicket on a thicket refused 'already a thicket' (got '%s')" % why)
+	check(Rules.legal(s, _pw("thicket", Vector2i(2, 0))) == "", "D2b: a second Thicket elsewhere is legal")
+	Rules.apply(s, _pw("thicket", Vector2i(2, 0)))
+	check(s.energy == 7 and _thk(s).size() == 2, "D2b: the second Thicket this turn pays 2 (energy %d, thickets %s)" % [s.energy, _thk(s)])
+
+
+## Town 0 at HOME (MEADOW) with one Farm candidate (1, 0) MEADOW and one Clear candidate (-1, 0) FOREST; the only root
+## on (0, -1) FOREST (Moss: protected, not a candidate), 2 from (1, 0) and 1 from (-1, 0). Ready (every power, energy 10).
+func _st_block_map() -> GameState:
+	var s := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW, Vector2i(-1, 0): FOREST, Vector2i(0, -1): FOREST})
+	Rules.new_town(s, HOME)
+	s.roots[Vector2i(0, -1)] = true
+	_g3_ready(s)
+	return s
+
+
+# Thicket blocks Farm and Clear; an intent already on it fizzles; it holds through this settlers' turn and the next, then goes
+func _st_thicket_blocks() -> void:
+	if not _d2b_power("thicket"):
+		return
+	var s := _st_block_map()
+	var t: Dictionary = s.towns[0]
+	var farm := Vector2i(1, 0)
+	var forest := Vector2i(-1, 0)
+	check(Rules.candidates(s, t, Rules.FARM) == [farm] and Rules.candidates(s, t, Rules.CLEAR) == [forest],
+		"thicket fixture: Farm candidates [(1, 0)], Clear candidates [(-1, 0)] (got %s, %s)" % [Rules.candidates(s, t, Rules.FARM), Rules.candidates(s, t, Rules.CLEAR)])
+	_set_intent(s, 0, Rules.FARM, farm)
+	for c in [farm, forest]:
+		check(Rules.legal(s, _pw("thicket", c)) == "", "thicket fixture: Thicket legal on %s (got '%s')" % [c, Rules.legal(s, _pw("thicket", c))])
+		if Rules.legal(s, _pw("thicket", c)) == "":
+			Rules.apply(s, _pw("thicket", c))
+	check(not farm in Rules.candidates(s, t, Rules.FARM), "D2b: a thicket leaves candidates(FARM) (got %s)" % [Rules.candidates(s, t, Rules.FARM)])
+	check(not forest in Rules.candidates(s, t, Rules.CLEAR), "D2b: a thicket leaves candidates(CLEAR) (got %s)" % [Rules.candidates(s, t, Rules.CLEAR)])
+	check(t.resolve == Rules.MAX_RESOLVE and not t.hit, "D2b: Thicket hits no town (%s)" % [t])
+	check(not s.events.any(func(e): return "resolve" in e), "D2b: Thicket logs no resolve change (events %s)" % [s.events])
+
+	# turn 1's settlers: the Farm already aimed at the thicket fizzles; the thicket holds into turn 2
+	Rules.resolve_settlers(s)
+	check(s.events.any(func(e): return "fizzles" in e and str(farm) in e), "D2b: the Farm aimed at the thicket fizzles (events %s)" % [s.events])
+	check(not s.map.improvements.has(farm) and s.map.surface[farm] == MapData.Surface.NATURAL and not s.owner.has(farm),
+		"D2b: the thicket hex is unchanged after the settlers' turn")
+	check(s.turn == 2 and s.phase == GameState.Phase.GROWTH, "thicket fixture: turn 2 (turn %d, phase %d)" % [s.turn, s.phase])
+	check(_thk(s).has(farm) and _thk(s).has(forest), "D2b: after one End turn the thickets are still there (got %s)" % [_thk(s)])
+	check(not farm in Rules.candidates(s, t, Rules.FARM) and not forest in Rules.candidates(s, t, Rules.CLEAR), "D2b: on turn 2 the thickets still block Farm and Clear")
+	check(t.intent.target != farm and t.intent.target != forest, "D2b: turn 2's intent isn't a thicket (got %s)" % [t.intent])
+
+	# turn 2's settlers: still blocked (an intent forced onto it fizzles), then the thickets go
+	_set_intent(s, 0, Rules.FARM, farm)
+	Rules.apply(s, _gather())
+	Rules.resolve_settlers(s)
+	check(s.events.any(func(e): return "fizzles" in e and str(farm) in e), "D2b: on turn 2's settlers' turn a Farm on the thicket still fizzles (events %s)" % [s.events])
+	check(not s.map.improvements.has(farm) and not s.owner.has(farm), "D2b: the thicket hex is still unfarmed after turn 2")
+	check(s.turn == 3, "thicket fixture: turn 3 (turn %d)" % s.turn)
+	check(_thk(s).is_empty(), "D2b: after the second End turn the thickets are gone (got %s)" % [_thk(s)])
+	check(farm in Rules.candidates(s, t, Rules.FARM) and forest in Rules.candidates(s, t, Rules.CLEAR),
+		"D2b: on turn 3 the hexes are candidates again (Farm %s, Clear %s)" % [Rules.candidates(s, t, Rules.FARM), Rules.candidates(s, t, Rules.CLEAR)])
+	check(t.intent == {"kind": Rules.FARM, "target": farm}, "D2b: turn 3's intent farms the old thicket hex (got %s)" % [t.intent])
+
+
+# Thicket and landings: legal_landing refuses a thicket; roll_landings never picks one
+func _st_thicket_landing() -> void:
+	var s: GameState = Rules.new_game(7)
+	var land: Vector2i = s.landings[0].hex
+	var t := s.clone()
+	_thk(t)[land] = 2
+	check(Rules.legal_landing(s, land), "thicket landing fixture: the landing hex is legal")
+	check(not Rules.legal_landing(t, land), "D2b: legal_landing refuses a thicket hex")
+	var r := s.clone()
+	r.landings.clear()
+	var legal: Array = r.map.terrain.keys().filter(func(c): return Rules.legal_landing(r, c))
+	legal.sort()
+	check(legal.size() >= 2, "thicket landing fixture: seed 7 has 2+ legal landing hexes (%d)" % legal.size())
+	if legal.size() < 2:
+		return
+	for c in legal.slice(0, legal.size() - 1):
+		_thk(r)[c] = 2
+	Rules.roll_landings(r)
+	check(r.landings.size() == 1 and r.landings[0].hex == legal.back(),
+		"D2b: with a thicket on every legal landing hex but %s, the landing is rolled there (got %s)" % [legal.back(), r.landings])
+	var never := true
+	for sd in 20:
+		var a: GameState = Rules.new_game(sd)
+		var first: Vector2i = a.landings[0].hex
+		a.landings.clear()
+		_thk(a)[first] = 2
+		Rules.roll_landings(a)
+		if a.landings.size() != 1 or a.landings[0].hex == first:
+			never = false
+	check(never, "D2b: a thicket on the hex a wave would land on moves the landing elsewhere (seeds 0-19)")
+
+
+# Thicket: preview == outcome; undo takes it away; clone, copy_from and digest carry thickets
+func _st_thicket_consistency() -> void:
+	if not _d2b_power("thicket"):
+		return
+	var g: Game = _g3_game(_st_block_map())
+	var d0 := g.state.digest()
+	check(g.act(_pw("thicket", Vector2i(1, 0))), "thicket fixture: Thicket plays (%s)" % g.refusal)
+	check(_thk(g.state).has(Vector2i(1, 0)), "D2b: the Game's state has the thicket")
+	check(g.state.digest() != d0, "D2b: a thicket changes the digest")
+	var p: int = g.preview().digest()
+	check(g.end_turn(), "thicket fixture: End turn")
+	check(g.state.digest() == p, "D2b: preview == outcome after a Thicket")
+	var u: Game = _g3_game(_st_block_map())
+	check(u.act(_pw("thicket", Vector2i(1, 0))) and u.undo(), "thicket fixture: Thicket, then undo")
+	check(_thk(u.state).is_empty() and u.state.digest() == d0, "D2b: undo takes the thicket away (thickets %s)" % [_thk(u.state)])
+
+	var s := _st_block_map()
+	_thk(s)[Vector2i(1, 0)] = 2
+	var c := s.clone()
+	check(_thk(c) == {Vector2i(1, 0): 2} and not is_same(_thk(c), _thk(s)), "D2b: clone copies thickets into its own Dictionary (got %s)" % [_thk(c)])
+	check(c.digest() == s.digest(), "D2b: clone has the same digest with a thicket")
+	_thk(c)[Vector2i(-1, 0)] = 3
+	check(_thk(s).size() == 1, "D2b: editing the clone's thickets leaves the original alone")
+	check(c.digest() != s.digest(), "D2b: thickets change the digest")
+	_thk(c).erase(Vector2i(-1, 0))
+	_thk(c)[Vector2i(1, 0)] = 3
+	check(c.digest() != s.digest(), "D2b: a thicket's last turn changes the digest")
+	var to := _st_block_map()
+	to.copy_from(s)
+	check(_thk(to) == {Vector2i(1, 0): 2} and to.digest() == s.digest(), "D2b: copy_from copies thickets (got %s)" % [_thk(to)])
+
+
+## Undertow: (0, 0) FOREST, the only root; meadows (1, 0)..(6, 0), each by the sea; town 0 at (6, 0); landings at
+## (4, 0) (4 from the root) and (5, 0) (5 away). Ready (every power, energy 10).
+func _st_undertow_map() -> GameState:
+	var rows := {Vector2i(0, 0): FOREST}
+	for q in range(1, 7):
+		rows[Vector2i(q, 0)] = MEADOW
+	var s := _tiny(rows)
+	s.roots[Vector2i(0, 0)] = true
+	Rules.new_town(s, Vector2i(6, 0))
+	s.landings.append({"hex": Vector2i(4, 0)})
+	s.landings.append({"hex": Vector2i(5, 0)})
+	_g3_ready(s)
+	return s
+
+
+# Undertow's targets: a pending landing within 4, not already shaken; the effect: that landing carries resolve 3
+func _st_undertow_legal() -> void:
+	if not _d2b_power("undertow"):
+		return
+	var s := _st_undertow_map()
+	var why := Rules.legal(s, _pw("undertow", Vector2i(4, 0)))
+	check(why == "", "D2b: Undertow legal on a pending landing 4 from the root (got '%s')" % why)
+	why = Rules.legal(s, _pw("undertow", Vector2i(5, 0)))
+	check("out of range" in why and "within 4" in why, "D2b: Undertow on a landing 5 away refused out of range, within 4 (got '%s')" % why)
+	why = Rules.legal(s, _pw("undertow", Vector2i(3, 0)))
+	check(why == "undertow targets a landing", "D2b: Undertow on a hex with no landing refused 'undertow targets a landing' (got '%s')" % why)
+	why = Rules.legal(s, _pw("undertow", Vector2i(0, 0)))
+	check(why == "undertow targets a landing", "D2b: Undertow on the root refused 'undertow targets a landing' (got '%s')" % why)
+	Rules.apply(s, _pw("undertow", Vector2i(4, 0)))
+	check(s.landings[0] == {"hex": Vector2i(4, 0), "resolve": 3}, "D2b: Undertow: the landing carries resolve SHAKEN_RESOLVE (got %s)" % [s.landings[0]])
+	check(s.landings[1] == {"hex": Vector2i(5, 0)}, "D2b: Undertow leaves the other landing alone (got %s)" % [s.landings[1]])
+	check(s.energy == 9 and s.used == ["undertow"], "D2b: Undertow pays 1 and is marked used (energy %d, used %s)" % [s.energy, s.used])
+	check(s.events.has("undertow on (4, 0)"), "D2b: Undertow logs 'undertow on (4, 0)' (events %s)" % [s.events])
+	check(s.towns[0].resolve == Rules.MAX_RESOLVE and not s.towns[0].hit, "D2b: Undertow hits no town (%s)" % [s.towns[0]])
+	check(not s.events.any(func(e): return "resolve" in e), "D2b: Undertow logs no resolve change (events %s)" % [s.events])
+	why = Rules.legal(s, _pw("undertow", Vector2i(4, 0)))
+	check(why == "already shaken", "D2b: Undertow on a shaken landing refused 'already shaken' (got '%s')" % why)
+	var R: Script = Rules
+	check(_takes(R, "new_town", 3), "D2b: Rules.new_town(s, hex, resolve)")
+	if _takes(R, "new_town", 3):
+		var n := _tiny({HOME: MEADOW, Vector2i(1, 0): MEADOW})
+		var t: Dictionary = R.call("new_town", n, HOME, 2)
+		check(t.resolve == 2, "D2b: new_town(s, hex, 2) starts the town at resolve 2 (got %s)" % [t])
+		check(Rules.new_town(n, Vector2i(1, 0)).resolve == Rules.MAX_RESOLVE, "D2b: new_town(s, hex) still starts at MAX_RESOLVE")
+
+
+# a shaken landing arrives with resolve 3, an unshaken one with 5; preview == outcome
+func _st_undertow_arrival() -> void:
+	if not _d2b_power("undertow"):
+		return
+	var s := _st_undertow_map()
+	var g: Game = _g3_game(s)
+	check(g.act(_pw("undertow", Vector2i(4, 0))), "undertow fixture: Undertow plays (%s)" % g.refusal)
+	var p: int = g.preview().digest()
+	check(g.end_turn(), "undertow fixture: End turn")
+	check(g.state.digest() == p, "D2b: preview == outcome after an Undertow")
+	var towns: Array = g.state.towns
+	check(towns.size() == 3, "undertow fixture: both landings land (towns %s)" % [towns])
+	if towns.size() != 3:
+		return
+	check(towns[1].home == Vector2i(4, 0) and towns[1].resolve == 3, "D2b: the shaken landing's town arrives with resolve 3 (got %s)" % [towns[1]])
+	check(towns[2].home == Vector2i(5, 0) and towns[2].resolve == Rules.MAX_RESOLVE, "D2b: the unshaken landing's town arrives with resolve 5 (got %s)" % [towns[2]])
+	check(g.state.events.has("town 1 lands at (4, 0)"), "D2b: 'town 1 lands at (4, 0)' is logged (events %s)" % [g.state.events])
+
+
+# a root spread onto the shaken landing's hex after Undertow: the town lands nearby, still shaken
+func _st_undertow_redirect() -> void:
+	if not _d2b_power("undertow"):
+		return
+	var s := _st_undertow_map()
+	s.landings.remove_at(1)
+	s.roots[Vector2i(2, 0)] = true  # so Spread reaches (4, 0)
+	Rules.apply(s, _pw("undertow", Vector2i(4, 0)))
+	s.phase = GameState.Phase.GROWTH  # (a fixture: Spread comes before the powers in a real turn)
+	check(Rules.legal(s, _spread(Vector2i(4, 0))) == "", "undertow fixture: Spread onto the landing hex legal (got '%s')" % Rules.legal(s, _spread(Vector2i(4, 0))))
+	if Rules.legal(s, _spread(Vector2i(4, 0))) != "":
+		return
+	Rules.apply(s, _spread(Vector2i(4, 0)))
+	check(not Rules.legal_landing(s, Vector2i(4, 0)), "undertow fixture: the rooted landing hex is no longer a legal landing")
+	Rules.resolve_settlers(s)
+	check(s.towns.size() == 2, "undertow fixture: the landing lands (towns %s)" % [s.towns])
+	if s.towns.size() != 2:
+		return
+	check(s.towns[1].home == Vector2i(3, 0), "D2b: the redirected town lands on the nearest legal hex (3, 0) (got %s)" % [s.towns[1].home])
+	check(s.towns[1].resolve == 3, "D2b: the redirected town still arrives shaken, resolve 3 (got %s)" % [s.towns[1]])
+	check(s.roots.has(Vector2i(4, 0)), "D2b: the root on the landing hex stays")
+
+
+## Rockslide: (0, 0) FOREST, the only root; (2, 0) HILLS (2 away) with town 0's farm; (1, -1) HILLS unimproved (1 away);
+## town 0 at (4, -1) with farms (3, 0) and (3, -1), both next to (2, 0); town 1 at (1, 2) (3 from town 0) with a camp on
+## (1, 1) FOREST, next to (2, 0); town 2 at (-2, 0) with a farm (-2, 1), far from it; (1, 0), (2, 1), (2, -1) MEADOW free.
+## Every town at resolve 5. Ready (every power, energy 10), spirit `spirit`.
+func _st_rock_map(spirit: String) -> GameState:
+	var s := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): HILLS, Vector2i(3, 0): MEADOW,
+		Vector2i(3, -1): MEADOW, Vector2i(4, -1): MEADOW, Vector2i(1, 1): FOREST, Vector2i(1, 2): MEADOW, Vector2i(2, 1): MEADOW,
+		Vector2i(2, -1): MEADOW, Vector2i(1, -1): HILLS, Vector2i(-2, 0): MEADOW, Vector2i(-2, 1): MEADOW})
+	s.spirit = spirit
+	s.roots[Vector2i(0, 0)] = true
+	Rules.new_town(s, Vector2i(4, -1))
+	Rules.new_town(s, Vector2i(1, 2))
+	Rules.new_town(s, Vector2i(-2, 0))
+	_farm(s, Vector2i(2, 0), 0)
+	_farm(s, Vector2i(3, 0), 0)
+	_farm(s, Vector2i(3, -1), 0)
+	_camp(s, Vector2i(1, 1), 1)
+	_farm(s, Vector2i(-2, 1), 2)
+	_g3_ready(s)
+	return s
+
+
+func _st_rockslide_legal() -> void:
+	if not _d2b_power("rockslide"):
+		return
+	var s := _st_rock_map("moss")
+	check(Hex.distance(Vector2i.ZERO, Vector2i(2, 0)) == 2 and Hex.distance(Vector2i(4, -1), Vector2i(1, 2)) == 3, "rockslide fixture: distances")
+	var why := Rules.legal(s, _pw("rockslide", Vector2i(2, 0)))
+	check(why == "", "D2b: Rockslide legal on hills with a farm (got '%s')" % why)
+	why = Rules.legal(s, _pw("rockslide", Vector2i(1, -1)))
+	check(why == "", "D2b: Rockslide legal on unimproved hills (got '%s')" % why)
+	for c in [Vector2i(1, 0), Vector2i(0, 0), Vector2i(1, 1), Vector2i(2, -1)]:
+		why = Rules.legal(s, _pw("rockslide", c))
+		check(why == "rockslide targets hills", "D2b: Rockslide on %s %s refused 'rockslide targets hills' (got '%s')" % [Island.NAMES[s.map.terrain[c]], c, why])
+
+
+# Rockslide: farms and camps on the hills and around ruined; each owning town loses 1 once, in id order; others untouched
+func _st_rockslide_effect() -> void:
+	if not _d2b_power("rockslide"):
+		return
+	var s := _st_rock_map("moss")
+	Rules.apply(s, _pw("rockslide", Vector2i(2, 0)))
+	for c in [Vector2i(2, 0), Vector2i(3, 0), Vector2i(3, -1), Vector2i(1, 1)]:
+		check(not s.owner.has(c) and not s.worked.has(c), "D2b: Rockslide: %s is no longer owned or worked" % c)
+		check(_imp_at(s, c, s.map.improvements[c].kind if s.map.improvements.has(c) else -1, MapData.State.RUINED), "D2b: Rockslide: the improvement on %s is a ruin" % c)
+	check(s.owner.get(Vector2i(-2, 1), -1) == 2 and _has_imp(s, Vector2i(-2, 1), MapData.Kind.FARM), "D2b: Rockslide: a far farm stays")
+	check(s.towns[0].resolve == 4 and s.towns[0].hit, "D2b: Rockslide: town 0 lost three fields and loses 1 resolve once (%s)" % [s.towns[0]])
+	check(s.towns[1].resolve == 4 and s.towns[1].hit, "D2b: Rockslide: town 1 lost its camp and loses 1 resolve (%s)" % [s.towns[1]])
+	check(s.towns[2].resolve == 5 and not s.towns[2].hit, "D2b: Rockslide: town 2, no field hit, is untouched (%s)" % [s.towns[2]])
+	check(_count(s.events, "town 0 resolve 4") == 1, "D2b: Rockslide: one resolve event for town 0 (events %s)" % [s.events])
+	var a := s.events.find("town 0 resolve 4")
+	var b := s.events.find("town 1 resolve 4")
+	check(a != -1 and b != -1 and a < b, "D2b: Rockslide damages towns in id order (events %s)" % [s.events])
+	check(s.events.has("rockslide on (2, 0)"), "D2b: Rockslide logs 'rockslide on (2, 0)' (events %s)" % [s.events])
+	check(s.energy == 8 and s.used == ["rockslide"], "D2b: Rockslide pays 2 and is marked used (energy %d, used %s)" % [s.energy, s.used])
+	var bare := _st_rock_map("moss")
+	var look := _imp_vals(bare.map)
+	Rules.apply(bare, _pw("rockslide", Vector2i(1, -1)))
+	check(_imp_vals(bare.map) == look and bare.towns.all(func(t): return t.resolve == 5 and not t.hit),
+		"D2b: Rockslide on hills with nothing owned around ruins nothing and hits no town")
+	var g: Game = _g3_game(_st_rock_map("moss"))
+	check(g.act(_pw("rockslide", Vector2i(2, 0))), "rockslide fixture: Rockslide plays in a Game (%s)" % g.refusal)
+	var p: int = g.preview().digest()
+	check(g.end_turn() and g.state.digest() == p, "D2b: preview == outcome after a Rockslide")
+
+
+# Cairn: a Rockslide that breaks a town sets off an Aftershock (town 1, 3 away, loses 2 more); Moss: no aftershock
+func _st_rockslide_aftershock() -> void:
+	if not _d2b_power("rockslide"):
+		return
+	for spirit in ["cairn", "moss"]:
+		var s := _st_rock_map(spirit)
+		s.towns[0]["resolve"] = 1
+		Rules.apply(s, _pw("rockslide", Vector2i(2, 0)))
+		check(not s.towns[0].alive and _count(s.events, "town 0 leaves") == 1, "rockslide shock fixture (%s): town 0 leaves once (events %s)" % [spirit, s.events])
+		if spirit == "cairn":
+			check(_count(s.events, "aftershock hits town 1") == 1, "D2b: a Cairn Rockslide that breaks town 0 shakes town 1 (events %s)" % [s.events])
+			check(s.towns[1].resolve == 2, "D2b: town 1 loses 2 from the Aftershock and 1 from the Rockslide (resolve %d)" % s.towns[1].resolve)
+			check(not s.events.has("aftershock hits town 2") and s.towns[2].resolve == 5, "D2b: town 2, far away, isn't shaken (%s)" % [s.towns[2]])
+		else:
+			check(not s.events.any(func(e): return "aftershock" in e), "D2b: a Moss Rockslide sets off no aftershock (events %s)" % [s.events])
+			check(s.towns[1].resolve == 4, "D2b: under Moss town 1 loses only the Rockslide's 1 (resolve %d)" % s.towns[1].resolve)
+
+
+# reach and cost: each new power refuses one hex past its own reach; a reuse costs REUSE_COST more
+func _st_reach_cost() -> void:
+	for id in ["thicket", "undertow", "rockslide"]:
+		if not _d2b_power(id):
+			continue
+		var s := _dr_reach_map()
+		var reach: int = D2B_POWERS[id].reach
+		var past := Vector2i(reach + 1, 0)
+		var why := Rules.legal(s, _pw(id, past))
+		check("out of range" in why and ("within %d" % reach) in why, "D2b: %s one hex past its reach %d refused out of range (got '%s')" % [id, reach, why])
+		check(not "out of range" in Rules.legal(s, _pw(id, Vector2i(reach, 0))), "D2b: %s at its reach %d isn't out of range" % [id, reach])
+		check(Rules.cost(s, id) == D2B_POWERS[id].cost, "D2b: %s costs %d (got %d)" % [id, D2B_POWERS[id].cost, Rules.cost(s, id)])
+		s.used.append(id)
+		check(Rules.cost(s, id) == D2B_POWERS[id].cost + Rules.REUSE_COST, "D2b: %s used once this turn costs %d (got %d)" % [id, D2B_POWERS[id].cost + Rules.REUSE_COST, Rules.cost(s, id)])
+		s.energy = D2B_POWERS[id].cost
+		why = Rules.legal(s, _pw(id, Vector2i(1, 0)))
+		check(why == "not enough energy", "D2b: %s reused with only its base cost in energy refused 'not enough energy' (got '%s')" % [id, why])
+
+
+# saves: a Moss, Tide and Cairn game, each with its new power played, round-trips mid-turn and after End turn
+func _st_saves() -> void:
+	if not _has_spirits():
+		return
+	var S := _sv_script()
+	var kit := {"moss": "thicket", "tide": "undertow", "cairn": "rockslide"}
+	for spirit in kit:
+		var id: String = kit[spirit]
+		if not _d2b_power(id):
+			continue
+		var g: Game = null
+		for sd in 40:
+			var x := Game.new()
+			x.start(sd, spirit)
+			for turn in 5:
+				if x.state.phase == GameState.Phase.OVER or not x.act(_gather()):
+					break
+				var ts := Rules.targets(x.state, {"type": "power", "id": id})
+				if not ts.is_empty() and x.act(_pw(id, ts[0])):
+					g = x
+					break
+				x.end_turn()
+			if g != null:
+				break
+		check(g != null, "D2b save fixture: a %s game (seeds 0-39, turns 1-5) where %s plays" % [spirit, id])
+		if g == null:
+			continue
+		var h: Variant = _sv_load(S.call("decode", S.call("encode", g.call("to_save"))))
+		check(h != null and h.state.digest() == g.state.digest(), "D2b: a %s save with %s played this turn loads with the same digest" % [spirit, id])
+		if h != null and id == "undertow":
+			check(h.state.landings.any(func(l): return l.get("resolve") == 3), "D2b: the loaded Tide game's landing is still shaken (landings %s)" % [h.state.landings])
+		check(g.end_turn(), "D2b save fixture: End turn (%s)" % spirit)
+		h = _sv_load(S.call("decode", S.call("encode", g.call("to_save"))))
+		check(h != null and h.state.digest() == g.state.digest(), "D2b: a %s save after End turn (with %s in the record) loads with the same digest" % [spirit, id])
+		if h != null:
+			check(h.call("to_save").get("record").any(func(a): return a.get("id") == id), "D2b: the loaded %s game's record has the %s play" % [spirit, id])

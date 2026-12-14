@@ -247,6 +247,7 @@ func _finish(board) -> void:
 	await _test_spirits_view(board)
 	await _test_menu_select()
 	await _test_spirit_main()
+	await _test_starters_view(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -440,9 +441,10 @@ func _g5_ruined_camp() -> void:
 # --- Action bar: Hud.card (pure card model) and the Hud view (cards, End turn, Undo, signals) ---
 
 const HUD_PATH := "res://scripts/hud.gd"
-const AB_IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
+const AB_IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]  # D2b: 10
 const AB_GROWTH := ["gather", "awaken", "spread"]
-const AB_POWERS := ["tremor", "overgrow", "mist", "flood"]
+const AB_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]  # D2b: the 7
+var _ab_missing := {}  # card id -> reported missing from Hud.CARDS / Rules.POWERS
 
 
 ## Rules.offer(s), reached by name so this file compiles before it exists ([] and one failure if missing).
@@ -494,6 +496,8 @@ func _ab_has_targets(s: GameState, a: Dictionary) -> bool:
 
 
 func _ab_card(H: Variant, s: GameState, id: String) -> Dictionary:
+	if not _ab_known(H, id):
+		return {"title": "", "cost": -2, "type": "", "text": "", "flavor": "", "usable": false, "reason": "no card %s" % id}
 	var c: Dictionary = H.card(s, id)
 	for k in ["title", "cost", "type", "text", "flavor", "usable", "reason"]:
 		check(c.has(k), "card %s has key %s" % [id, k])
@@ -504,6 +508,17 @@ func _ab_card(H: Variant, s: GameState, id: String) -> Dictionary:
 	check(c.get("cost") == (Rules.cost(s, id) if id in AB_POWERS else -1), "card %s: cost %s" % [id, c.get("cost")])
 	check((c.get("reason") == "") == (c.get("usable") == true), "card %s: reason is empty iff usable (reason '%s')" % [id, c.get("reason")])
 	return c
+
+
+## Card id has a Hud.CARDS row and (a power) a Rules.POWERS row, so Hud.card can read it (one FAIL per missing id).
+func _ab_known(H: Variant, id: String) -> bool:
+	var cards: Variant = (H as Script).get_script_constant_map().get("CARDS")
+	if cards is Dictionary and cards.has(id) and (id in AB_GROWTH or Rules.POWERS.has(id)):
+		return true
+	if not _ab_missing.has(id):
+		_ab_missing[id] = true
+		check(false, "D2b: Hud.CARDS and Rules.POWERS have %s (its card checks need them)" % id)
+	return false
 
 
 # 1. a fresh game, GROWTH: growth cards usable, powers refused with the phase reason
@@ -524,7 +539,8 @@ func _ab_cards_growth(H: Variant) -> void:
 		check(not c.usable and c.reason == "choose growth first", "GROWTH: %s refused 'choose growth first' (got '%s')" % [id, c.reason])
 	var d := s.digest()
 	for id in AB_IDS:
-		H.card(s, id)
+		if _ab_known(H, id):
+			H.card(s, id)
 	check(s.digest() == d, "Hud.card leaves the state unchanged")
 
 
@@ -532,6 +548,8 @@ func _ab_cards_growth(H: Variant) -> void:
 func _ab_cards_powers(H: Variant) -> void:
 	var g: Game = Game.new()
 	g.start(7)
+	g.state.powers.assign(["tremor", "overgrow"])  # D2b: granted (Moss starts with Overgrow and Thicket)
+	g.snapshot = g.state.clone()
 	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
 	var s := g.state
 	for id in AB_GROWTH:
@@ -612,7 +630,7 @@ func _ab_cards_text(H: Variant) -> void:
 	var aw: Dictionary = H.card(s, "awaken")
 	check(str(Rules.AWAKEN_ENERGY) in aw.text, "awaken text has AWAKEN_ENERGY")
 	var o := _offer(s)
-	check(o.size() == 2, "fixture: a fresh game offers two powers (got %s)" % [o])
+	check(o.size() == 3, "fixture: a fresh game offers three powers (got %s)" % [o])
 	for p in o:
 		check(p.capitalize() in aw.text, "awaken text names the offered %s (got '%s')" % [p.capitalize(), aw.text])
 	var e := s.clone()
@@ -622,15 +640,18 @@ func _ab_cards_text(H: Variant) -> void:
 	var t3: String = H.card(e, "awaken").text
 	for p in o3:
 		check(p.capitalize() in t3, "awaken text names each of three offered: %s (got '%s')" % [p.capitalize(), t3])
-	s.powers.append("mist")
-	check(_offer(s) == ["flood"], "fixture: Mist owned, Flood alone on offer (got %s)" % [_offer(s)])
+	s.powers.assign(Rules.POWERS.keys().filter(func(p): return p != "flood"))  # D2b: every power but Flood owned
+	check(_offer(s) == ["flood"], "fixture: every power but Flood owned (Mist too), Flood alone on offer (got %s)" % [_offer(s)])
 	var fl: String = H.card(s, "awaken").text
 	check("Flood" in fl and not "Mist" in fl, "awaken text follows the offer: Flood, not Mist (got '%s')" % fl)
 	var sp: Dictionary = H.card(s, "spread")
 	check(str(Rules.SPREAD_REACH) in sp.text + sp.type, "spread text or type has SPREAD_REACH")
 	for id in AB_POWERS:
-		check(str(Rules.RANGE) in H.card(s, id).type, "%s type has RANGE" % id)
+		if not _ab_known(H, id):
+			continue
 		var reach: Variant = Rules.POWERS[id].get("reach")
+		if reach == Rules.RANGE:
+			check(str(Rules.RANGE) in H.card(s, id).type, "%s type has RANGE" % id)
 		check(reach is int and str(reach) in H.card(s, id).type, "%s type has its reach %s (got '%s')" % [id, reach, H.card(s, id).type])
 	check(str(Rules.TREMOR_DAMAGE) in H.card(s, "tremor").text, "tremor text has TREMOR_DAMAGE")
 	check(str(Rules.OVERGROW_DAMAGE) in H.card(s, "overgrow").text, "overgrow text has OVERGROW_DAMAGE")
@@ -639,7 +660,7 @@ func _ab_cards_text(H: Variant) -> void:
 
 ## Every card button's disabled state is the card model's.
 func _ab_synced(H: Variant, hud: Variant, s: GameState, label: String) -> void:
-	for id in AB_IDS:
+	for id in H.IDS:  # (the IDS == AB_IDS check is separate; this keeps a missing card from stopping the run)
 		var b: Button = hud.cards[id]
 		check(b.disabled == not H.card(s, id).usable, "%s: card %s disabled = not usable" % [label, id])
 
@@ -649,7 +670,7 @@ func _ab_view(H: Variant) -> void:
 	var hud: Variant = H.new()
 	check(hud is CanvasLayer, "Hud is a CanvasLayer")
 	var cards: Variant = hud.get("cards")
-	check(cards is Dictionary and cards.size() == 7, "Hud.cards has 7 cards")
+	check(cards is Dictionary and cards.size() == AB_IDS.size(), "Hud.cards has %d cards (got %s)" % [AB_IDS.size(), cards.size() if cards is Dictionary else cards])
 	if not cards is Dictionary:
 		hud.free()
 		return
@@ -701,7 +722,7 @@ func _ab_view(H: Variant) -> void:
 	hud.played.connect(func(id): played.append(id))
 	hud.end_turn.connect(func(): ends[0] += 1)
 	hud.undo.connect(func(): undos[0] += 1)
-	for id in AB_IDS:
+	for id in H.IDS:
 		hud.cards[id].pressed.emit()
 	check(played == AB_IDS, "pressing each card emits played(id) (got %s)" % [played])
 	hud.end_button.pressed.emit()
@@ -750,6 +771,7 @@ func _test_action_bar_review(board) -> void:
 		for k in keys:
 			check(H.for_key(s, k) == keys[k], "D1b: growth phase: key %s is '%s' (got '%s')" % [OS.get_keycode_string(k), keys[k], H.for_key(s, k)])
 		var pw := s.clone()
+		pw.powers.assign(["tremor", "overgrow"])  # D2b: granted (Moss starts with Overgrow and Thicket)
 		Rules.apply(pw, {"type": "growth", "option": "gather"})
 		check(pw.phase == GameState.Phase.POWERS and pw.powers == ["tremor", "overgrow"], "fixture: after gather, powers phase with tremor and overgrow")
 		keys = {KEY_1: "tremor", KEY_2: "overgrow", KEY_3: ""}
@@ -845,7 +867,7 @@ func _sp_hud_resolving(H: Variant) -> void:
 		var st: int = g.get("step")
 		seen.append(st)
 		hud.show_game(g)
-		for id in AB_IDS:
+		for id in H.IDS:
 			check(hud.cards[id].disabled, "step %d: card %s disabled" % [st, id])
 		check(hud.end_button.disabled and hud.undo_button.disabled, "step %d: End turn and Undo disabled" % st)
 		check(hud._banner.visible, "step %d: the banner shows" % st)
@@ -995,7 +1017,7 @@ func _test_settler_playback_review(board) -> void:
 			g.act({"type": "growth", "option": "gather"})
 			g.end_turn()
 		g.act({"type": "growth", "option": "gather"})
-		var ids := AB_IDS.filter(func(id): return H.card(g.state, id).usable)
+		var ids: Array = H.IDS.filter(func(id): return H.card(g.state, id).usable)
 		if not ids.is_empty():
 			usable = ids[0]
 			break
@@ -1005,7 +1027,7 @@ func _test_settler_playback_review(board) -> void:
 	hud.show_game(g)
 	check(g._preview == null, "mid-turn show_game computes no preview")
 	check(not "next turn" in hud._status.text, "mid-turn: no '+N next turn' (got %s)" % hud._status.text)
-	for id in AB_IDS:
+	for id in H.IDS:
 		check(hud.cards[id].modulate != Color.WHITE, "mid-turn: card %s greyed" % id)
 	hud.hover("tremor")
 	check("settlers are still moving" in hud._zoom_note.text, "mid-turn hover says the settlers are moving (%s)" % hud._zoom_note.text)
@@ -1063,7 +1085,7 @@ func _sp_near(n: Node3D, c: Vector2i) -> bool:
 # --- Card effects: EffectsView.play / shake, ImprovementView.jolt, Scatter sprouts, Hud.fly ---
 
 const CE_PATH := "res://scripts/effects_view.gd"
-const CE_KINDS := ["motes", "ring", "tremor", "sprout", "mist", "flood", "text"]
+const CE_KINDS := ["motes", "ring", "tremor", "sprout", "mist", "flood", "text", "thicket", "undertow", "rockslide"]  # D2b: + 3
 
 
 func _test_card_effects(board) -> void:
@@ -1118,10 +1140,12 @@ func _ce_entry(kind: String, c: Vector2i) -> Dictionary:
 		"motes":
 			e.hex = null
 			e.hexes = [c, c + Vector2i(1, 0)]
-		"flood":
+		"flood", "rockslide":
 			var hs: Array = [c] + Hex.neighbors(c)
 			hs.sort()
 			e.hexes = hs
+		"undertow":
+			e.text = "shaken"
 		"text":
 			e.text = "−2"
 	return e
@@ -1526,7 +1550,7 @@ func _test_awaken_main() -> void:
 	for sd in [7, 3]:
 		main._start_game(sd)
 		var o := _offer(main.game.state)
-		check(o.size() == 2, "awaken main fixture: seed %d offers two powers (got %s)" % [sd, o])
+		check(o.size() == 3, "awaken main fixture: seed %d offers three powers (got %s)" % [sd, o])
 		if o.is_empty():
 			continue
 		var want: String = o[0]
@@ -1615,7 +1639,8 @@ func _test_playtest_main() -> void:
 
 const SND_PATH := "res://scripts/sound.gd"
 const SND_SETTINGS := "user://settings.cfg"  # main.SETTINGS
-const SND_EFFECT := {"motes": "chime", "ring": "root", "tremor": "rumble", "sprout": "leaves", "mist": "wind", "flood": "water"}
+const SND_EFFECT := {"motes": "chime", "ring": "root", "tremor": "rumble", "sprout": "leaves", "mist": "wind", "flood": "water",
+	"thicket": "thicket", "undertow": "undertow", "rockslide": "rockslide"}  # D2b: each new kind has its own cue
 
 
 func _test_sound() -> void:
@@ -2301,7 +2326,7 @@ func _test_menu_review() -> void:
 
 const CA_ELEMENTS := ["growth", "stone", "bloom", "mist", "water"]
 const CA_ELEMENT := {"gather": "growth", "awaken": "growth", "spread": "growth", "tremor": "stone",
-	"overgrow": "bloom", "mist": "mist", "flood": "water"}
+	"overgrow": "bloom", "mist": "mist", "flood": "water", "thicket": "bloom", "undertow": "water", "rockslide": "stone"}  # D2b: + 3
 
 
 func _test_card_art() -> void:
@@ -2420,7 +2445,7 @@ func _test_card_art_review() -> void:
 		check(text.get_content_height() <= text.size.y, "card art review: %s's rules text fits (%d > %d)" % [id, text.get_content_height(), text.size.y])
 	var copy: Control = hud.fly("tremor", Vector2(400, 300))
 	check(copy.get_node("Frame").texture == load("res://assets/cards/frame_stone.png"), "card art review: the flying copy wears its element's frame")
-	check(copy.get_node("Number").text == "4 / 7", "card art review: the flying copy has its number")
+	check(copy.get_node("Number").text == "4 / 10", "card art review: the flying copy has its number 4 / 10 (got '%s')" % copy.get_node("Number").text)
 	hud.queue_free()
 	await process_frame
 
@@ -3244,6 +3269,10 @@ const D1B_SNAP := {
 	"overgrow": ["Overgrow", "POWER · WORKED LAND · RANGE 2", "Cleared, farmed or scarred land grows wild. Its town loses [b]1 resolve[/b].", "“Fences are only suggestions.”"],
 	"mist": ["Mist", "POWER · A TOWN · RANGE 2", "A town about to act does [b]nothing[/b] this turn.", "“They woke, and the world was gone.”"],
 	"flood": ["Flood", "POWER · BY A RIVER · RANGE 2", "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]2 resolve[/b].", "“The river remembers its old bed.”"],
+	# D2b: the plan's type and text; flavour any non-empty String ("" here)
+	"thicket": ["Thicket", "POWER · WILD LAND · RANGE 2", "Brambles: settlers can't clear, farm or land here until next turn ends.", ""],
+	"undertow": ["Undertow", "POWER · A LANDING · RANGE 4", "Those landing here arrive with only [b]3 resolve[/b].", ""],
+	"rockslide": ["Rockslide", "POWER · HILLS · RANGE 2", "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]1 resolve[/b].", ""],
 }
 
 
@@ -3302,9 +3331,18 @@ func _hd_cards(H: Variant) -> void:
 		if phase == "powers":
 			check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
 		for id in AB_IDS:
+			if not _ab_known(H, id):
+				continue
 			var c: Dictionary = H.card(g.state, id)
 			var got := [c.get("title"), c.get("type"), c.get("text"), c.get("flavor")]
-			check(got == D1B_SNAP[id], "D1b: card(s, %s) in the %s phase reads as before (got %s)" % [id, phase, got])
+			var want: Array = D1B_SNAP[id].duplicate()
+			if id == "awaken":  # D2b: the offer it names comes from Rules.offer (3 of the 5 Moss doesn't own)
+				var names := _offer(g.state).map(func(p): return "[b]%s[/b]" % p.capitalize())
+				want[2] = "Learn a power: %s. Gain [b]%d energy[/b]." % [" or ".join(names), Rules.AWAKEN_ENERGY]
+			if want[3] == "":  # D2b's new cards: any flavour
+				check(got[3] is String and got[3] != "", "D2b: card(s, %s) has a flavour (got %s)" % [id, got[3]])
+				got[3] = ""
+			check(got == want, "D1b: card(s, %s) in the %s phase reads as before (got %s, want %s)" % [id, phase, got, want])
 
 
 # 2. hand(s): the growth cards in the growth phase, else the powers owned, in owned order
@@ -3315,12 +3353,13 @@ func _hd_hand(H: Variant) -> void:
 	g.start(7)
 	check(H.hand(g.state) == AB_GROWTH, "D1b: hand of a fresh game is the growth cards (got %s)" % [H.hand(g.state)])
 	check(g.act({"type": "growth", "option": "gather"}), "fixture: gather")
-	check(H.hand(g.state) == ["tremor", "overgrow"], "D1b: after Gather the hand is the powers owned (got %s)" % [H.hand(g.state)])
+	check(H.hand(g.state) == ["overgrow", "thicket"], "D1b: after Gather the hand is the powers owned, Moss's overgrow and thicket (got %s)" % [H.hand(g.state)])
 	var a := Game.new()
 	a.start(7)
-	check("flood" in _offer(a.state), "fixture: seed 7 offers flood")
-	check(a.act({"type": "growth", "option": "awaken", "pick": "flood"}), "fixture: awaken flood")
-	check(H.hand(a.state) == ["tremor", "overgrow", "flood"], "D1b: after Awaken (flood) the hand is tremor, overgrow, flood (got %s)" % [H.hand(a.state)])
+	var o := _offer(a.state)
+	var pick: String = o[0] if not o.is_empty() else "flood"
+	check(a.act({"type": "growth", "option": "awaken", "pick": pick}), "fixture: awaken the first offer %s" % pick)
+	check(H.hand(a.state) == ["overgrow", "thicket", pick], "D1b: after Awaken (%s) the hand is overgrow, thicket, %s (got %s)" % [pick, pick, H.hand(a.state)])
 	a.state.phase = GameState.Phase.OVER
 	check(H.hand(a.state) == a.state.powers, "D1b: game over: the hand is the powers owned (got %s)" % [H.hand(a.state)])
 
@@ -3385,6 +3424,8 @@ func _hd_layout(H: Variant) -> void:
 	root.add_child(hud)
 	var g := Game.new()
 	g.start(7)
+	g.state.powers.assign(["tremor", "overgrow"])  # D2b: granted (Moss starts with Overgrow and Thicket)
+	g.snapshot = g.state.clone()
 	await _hd_show(hud, g)
 	# growth: the three growth cards big, captioned; the powers owned in a small pile to the right
 	_hd_row(hud, AB_GROWTH, D1B_GROWTH_SCALE, "growth")
@@ -3432,14 +3473,17 @@ func _hd_layout(H: Variant) -> void:
 	var p := Game.new()
 	p.start_playtest(7)
 	await _hd_show(hud, p)
-	for id in AB_POWERS:
-		check(_hd_shown(hud, id) and is_equal_approx(hud.cards[id].scale.x, D1B_PILE_SCALE), "D1b playtest growth: %s shown at PILE_SCALE" % id)
+	for id in Rules.POWERS:  # every power (D2b: 7)
+		check(id in p.state.powers, "D1b playtest: owns %s" % id)
+		if hud.cards.has(id):
+			check(_hd_shown(hud, id) and is_equal_approx(hud.cards[id].scale.x, D1B_PILE_SCALE), "D1b playtest growth: %s shown at PILE_SCALE" % id)
 	check(p.act({"type": "growth", "option": "gather"}), "fixture: playtest gather")
 	await _hd_show(hud, p)
 	_hd_row(hud, p.state.powers, HudR.HAND_SCALE, "playtest powers")
 	if H.has_method("spacing"):
 		var step: float = _hd_rect(hud, p.state.powers[1]).position.x - _hd_rect(hud, p.state.powers[0]).position.x
-		check(absf(step - H.spacing(4)) < 1.0, "D1b playtest: four powers sit spacing(4) = %s apart (got %s)" % [H.spacing(4), step])
+		var n: int = p.state.powers.size()
+		check(absf(step - H.spacing(n)) < 1.0, "D1b playtest: the %d powers sit spacing(%d) = %s apart (got %s)" % [n, n, H.spacing(n), step])
 	hud.queue_free()
 	await process_frame
 
@@ -3463,7 +3507,7 @@ func _hd_picker(H: Variant) -> void:
 	g.start(7)
 	await _hd_show(hud, g)
 	var o := _offer(g.state)
-	check(o.size() == 2, "fixture: seed 7 offers two powers (got %s)" % [o])
+	check(o.size() == 3, "fixture: seed 7 offers three powers (got %s)" % [o])
 	hud.hover("awaken")
 	check(hud._zoom_note.text == "Click to choose a power", "D1b: hovering Awaken says 'Click to choose a power' (got '%s')" % hud._zoom_note.text)
 	hud.hover("")
@@ -3515,7 +3559,7 @@ func _test_picker_main() -> void:
 	for sd in [7, 3]:
 		main._start_game(sd)
 		var o := _offer(main.game.state)
-		check(o.size() == 2, "picker main fixture: seed %d offers two powers (got %s)" % [sd, o])
+		check(o.size() == 3, "picker main fixture: seed %d offers three powers (got %s)" % [sd, o])
 		if o.size() < 2:
 			continue
 		var had: Array = main.game.state.powers.duplicate()
@@ -3861,3 +3905,319 @@ func _test_spirit_main() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SND_SETTINGS))
 	main.queue_free()
 	await process_frame
+
+
+# --- D2b: the real starter kits and their three new powers (Thicket, Undertow, Rockslide): cards, effects,
+# what lingers, the shaken landing's marker and status line, sounds, each spirit's hand ---
+
+const D2B_NEW := ["thicket", "undertow", "rockslide"]
+const D2B_KITS := {"moss": ["overgrow", "thicket"], "tide": ["flood", "undertow"], "cairn": ["tremor", "rockslide"]}
+const D2B_ELEMENT := {"thicket": "bloom", "undertow": "water", "rockslide": "stone"}
+
+
+func _test_starters_view(board) -> void:
+	await _d2b_cards()
+	_d2b_plan()
+	await _d2b_play(board)
+	_d2b_linger()
+	await _d2b_present(board)
+	_d2b_markers(board)
+	_d2b_status()
+	_d2b_hand()
+
+
+## A Game whose state and turn-start snapshot are s (on the Game's own map object).
+func _d2b_game(s: GameState) -> Game:
+	var g := Game.new()
+	g.start(0)
+	g.state.copy_from(s)
+	g.snapshot = g.state.clone()
+	return g
+
+
+## s, phase POWERS with `powers` owned and 10 energy.
+func _d2b_ready(s: GameState, powers: Array) -> GameState:
+	s.phase = GameState.Phase.POWERS
+	s.energy = 10
+	s.powers.assign(powers)
+	return s
+
+
+# cards: in IDS and CARDS with their elements; art 528x416; card() fills Undertow's 3 and Rockslide's 1; the text fits
+func _d2b_cards() -> void:
+	var consts: Dictionary = (HudR as Script).get_script_constant_map()
+	var cards: Variant = consts.get("CARDS")
+	for id in D2B_NEW:
+		check(id in consts.get("IDS", []), "D2b: Hud.IDS has %s (got %s)" % [id, consts.get("IDS")])
+		var row: Variant = cards.get(id) if cards is Dictionary else null
+		check(row is Dictionary and row.get("element") == D2B_ELEMENT[id], "D2b: Hud.CARDS.%s.element is %s (got %s)" % [id, D2B_ELEMENT[id], row])
+		var path := "res://assets/cards/%s.png" % id
+		check(ResourceLoader.exists(path), "D2b: %s exists" % path)
+		if ResourceLoader.exists(path):
+			var sz: Vector2 = (load(path) as Texture2D).get_size()
+			check(sz == Vector2(528, 416), "D2b: %s is 528x416 (got %s)" % [path, sz])
+	var s: GameState = Rules.new_game(7)
+	if _ab_known(HudR, "undertow"):
+		var t: String = HudR.card(s, "undertow").text
+		check("[b]3 resolve[/b]" in t and not "{" in t, "D2b: Undertow's text names [b]3 resolve[/b] (got '%s')" % t)
+	if _ab_known(HudR, "rockslide"):
+		var t: String = HudR.card(s, "rockslide").text
+		check("[b]1 resolve[/b]" in t and not "{" in t, "D2b: Rockslide's text names [b]1 resolve[/b] (got '%s')" % t)
+	if _ab_known(HudR, "thicket"):
+		var t: String = HudR.card(s, "thicket").text
+		check(t != "" and not "{" in t, "D2b: Thicket's text has no placeholder left (got '%s')" % t)
+	var hud = HudR.new()
+	root.add_child(hud)
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	await process_frame
+	for id in D2B_NEW:
+		var b: Variant = hud.cards.get(id)
+		var text: Variant = b.get_node_or_null("Text") if b is Node else null
+		check(text is RichTextLabel, "D2b: the %s card has its rules text" % id)
+		if text is RichTextLabel:
+			check(text.get_content_height() <= text.size.y, "D2b: %s's rules text fits its box (%d > %d)" % [id, text.get_content_height(), text.size.y])
+	hud.queue_free()
+	await process_frame
+
+
+## The plan of a legal play on s (applied), or [] (one FAIL) if it isn't legal.
+func _d2b_run(s: GameState, a: Dictionary) -> Array:
+	var why := Rules.legal(s, a)
+	check(why == "", "D2b plan fixture: %s is legal (got '%s')" % [a, why])
+	if why != "":
+		return []
+	var before := s.clone()
+	Rules.apply(s, a)
+	var got: Variant = load(CE_PATH).plan(before, s, a)
+	return got if got is Array else []
+
+
+# plan(): thicket at the target; undertow at the landing, saying "shaken"; rockslide over the hills and the land around
+func _d2b_plan() -> void:
+	for id in D2B_NEW:
+		if not Rules.POWERS.has(id):
+			check(false, "D2b plan: Rules.POWERS has %s" % id)
+			return
+	var th := _d2a_tiny({Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW})
+	th.roots[Vector2i(0, 0)] = true
+	th.next_wave = Rules.WAVES.size() - 1  # a wave to come: no win
+	var got := _d2b_run(_d2b_ready(th, ["thicket"]), {"type": "power", "id": "thicket", "target": Vector2i(1, 0)})
+	check(got.size() == 1 and got[0].get("kind") == "thicket" and got[0].get("hex") == Vector2i(1, 0) and got[0].get("color") is Color,
+		"D2b: plan of a Thicket on (1, 0) is one 'thicket' entry there (got %s)" % [got])
+
+	var ut := _d2a_tiny({Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW, Vector2i(2, 0): T.MEADOW, Vector2i(3, 0): T.MEADOW})
+	ut.roots[Vector2i(0, 0)] = true
+	ut.next_wave = Rules.WAVES.size() - 1
+	ut.landings.append({"hex": Vector2i(3, 0)})
+	got = _d2b_run(_d2b_ready(ut, ["undertow"]), {"type": "power", "id": "undertow", "target": Vector2i(3, 0)})
+	var u: Array = got.filter(func(e): return e.get("kind") == "undertow")
+	check(u.size() == 1 and u[0].get("hex") == Vector2i(3, 0), "D2b: plan of an Undertow lists one 'undertow' entry at the landing (3, 0) (got %s)" % [got])
+	var said := got.any(func(e): return e.get("hex") == Vector2i(3, 0) and e.get("text") == "shaken" and e.get("kind") in ["undertow", "text"])
+	check(said, "D2b: the Undertow's plan says 'shaken' at the landing (got %s)" % [got])
+	check(not got.any(func(e): return str(e.get("text")).begins_with("−")), "D2b: an Undertow costs no town resolve in its plan (got %s)" % [got])
+
+	# rockslide on hills (1, 0), every neighbour land; town 0 at (3, -1) owns a farm on (2, 0)
+	var rows := {Vector2i(1, 0): T.HILLS, Vector2i(3, -1): T.MEADOW}
+	for n in Hex.neighbors(Vector2i(1, 0)):
+		rows[n] = T.MEADOW
+	rows[Vector2i(0, 0)] = T.FOREST
+	var rs := _d2a_tiny(rows)
+	rs.roots[Vector2i(0, 0)] = true
+	Rules.new_town(rs, Vector2i(3, -1))
+	rs.map.set_improvement(Vector2i(2, 0), MapData.Improvement.new(MapData.Kind.FARM, MapData.State.COMPLETE))
+	rs.owner[Vector2i(2, 0)] = 0
+	rs.worked[Vector2i(2, 0)] = 0
+	var hexes: Array = [Vector2i(1, 0)] + Hex.neighbors(Vector2i(1, 0))
+	hexes.sort()
+	got = _d2b_run(_d2b_ready(rs, ["rockslide"]), {"type": "power", "id": "rockslide", "target": Vector2i(1, 0)})
+	var first: Variant = got[0] if not got.is_empty() else {}
+	check(first is Dictionary and first.get("kind") == "rockslide" and first.get("hex") == Vector2i(1, 0) and first.get("hexes") == hexes,
+		"D2b: a Rockslide's plan starts with 'rockslide' at (1, 0) over it and its land neighbours %s (got %s)" % [hexes, got])
+	var loss: Array = got.filter(func(e): return e.get("kind") == "text" and e.get("text") == "−1" and e.get("hex") == Vector2i(3, -1))
+	check(loss.size() == 1, "D2b: a Rockslide's plan shows '−1' once at the town that lost a field (got %s)" % [got])
+
+
+# play(): each new kind adds its own tagged parts besides one flash, no SphereMesh; nothing after 2.6 s; Rockslide shakes
+# the camera unless Reduced motion
+func _d2b_play(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		var tm = board.terrain
+		var flat := _lv_flat(tm, m)
+		var c: Vector2i = flat[0] if not flat.is_empty() else Vector2i.ZERO
+		for kind in D2B_NEW:
+			await _ce_settle()
+			fx.play(_ce_entry(kind, c), tm, false)
+			var tagged: Array = fx.get_children().filter(func(n): return n.get_meta("part", "") != "")
+			var own: Array = tagged.filter(func(n): return n.get_meta("part", "") != "flash")
+			check(not own.is_empty(), "D2b: play %s adds its own tagged parts besides the flash (parts %s)" % [kind, tagged.map(func(n): return n.get_meta("part", ""))])
+			check(_cast_parts(fx, "flash").size() == 1, "D2b: play %s casts one flash (%d)" % [kind, _cast_parts(fx, "flash").size()])
+			var balls := _rf_tree(fx).filter(func(n): return n is CPUParticles3D and n.mesh is SphereMesh)
+			check(balls.is_empty(), "D2b: play %s uses no SphereMesh particles (%d)" % [kind, balls.size()])
+			_cast_step(2.6, 0.05)
+			await process_frame
+			await process_frame
+			check(fx.get_child_count() == 0, "D2b: play %s leaves nothing 2.6 s after the play (%d children)" % [kind, fx.get_child_count()])
+		await _ce_settle()
+		var cam := Camera3D.new()
+		root.add_child(cam)
+		fx.cam = cam
+		fx.play(_ce_entry("rockslide", c), tm, false)
+		check(_ce_moved(cam), "D2b: a Rockslide shakes the camera")
+		await _ce_settle()
+		fx.play(_ce_entry("rockslide", c), tm, true)
+		var still := true
+		for i in 40:
+			for tw in get_processed_tweens():
+				tw.custom_step(0.01)
+			still = still and cam.h_offset == 0.0 and cam.v_offset == 0.0
+		check(still, "D2b: under Reduced motion a Rockslide leaves the camera still")
+		await _ce_settle()
+		fx.cam = null
+		cam.queue_free()
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+## Town 0 at (0, 0) MEADOW; (1, 0) MEADOW and (-1, 0) FOREST beside it; the only root on (0, -1) FOREST; (1, -1) HILLS.
+## Phase POWERS, Thicket and Rockslide owned, energy 10.
+func _d2b_linger_state() -> GameState:
+	var s := _d2a_tiny({Vector2i(0, 0): T.MEADOW, Vector2i(1, 0): T.MEADOW, Vector2i(-1, 0): T.FOREST,
+		Vector2i(0, -1): T.FOREST, Vector2i(1, -1): T.HILLS})
+	Rules.new_town(s, Vector2i(0, 0))
+	s.roots[Vector2i(0, -1)] = true
+	return _d2b_ready(s, ["thicket", "rockslide"])
+
+
+## EffectsView.linger(...)[key], or [Vector2i(9999, 9999)] if it isn't an Array (so "empty" and "equal" checks fail too).
+func _d2b_lg(s: GameState, log: Array, step: int, resolving: bool, key: String) -> Array:
+	var got: Variant = load(CE_PATH).linger(s, log, step, resolving)
+	var v: Variant = got.get(key) if got is Dictionary else null
+	return v if v is Array else [Vector2i(9999, 9999)]
+
+
+# linger(): "thicket" from s.thickets (it outlasts the turn's log), gone once it expires; "rockslide" from landed plays
+func _d2b_linger() -> void:
+	if not Rules.POWERS.has("thicket") or not Rules.POWERS.has("rockslide"):
+		check(false, "D2b linger: Rules.POWERS has thicket and rockslide")
+		return
+	var g := _d2b_game(_d2b_linger_state())
+	var th := Vector2i(1, 0)
+	var hl := Vector2i(1, -1)
+	check(_d2b_lg(g.state, g.log, 0, false, "thicket").is_empty(), "D2b: linger has an empty 'thicket' before any Thicket")
+	check(g.act({"type": "power", "id": "thicket", "target": th}), "D2b linger fixture: Thicket (%s)" % g.refusal)
+	check(_d2b_lg(g.state, g.log, 0, false, "thicket") == [th], "D2b: linger 'thicket' is [%s] after a Thicket (got %s)" % [th, _d2b_lg(g.state, g.log, 0, false, "thicket")])
+	check(_d2b_lg(g.state, [], 0, false, "thicket") == [th], "D2b: linger 'thicket' comes from the state, not the log (got %s)" % [_d2b_lg(g.state, [], 0, false, "thicket")])
+	check(g.act({"type": "power", "id": "rockslide", "target": hl}), "D2b linger fixture: Rockslide (%s)" % g.refusal)
+	check(_d2b_lg(g.state, g.log, 0, false, "rockslide") == [hl], "D2b: linger 'rockslide' is [%s] from the landed play (got %s)" % [hl, _d2b_lg(g.state, g.log, 0, false, "rockslide")])
+	check(_d2b_lg(g.state, g.log.slice(0, 1), 0, false, "rockslide").is_empty(), "D2b: a Rockslide not landed yet lingers nowhere")
+	check(g.end_turn(), "D2b linger fixture: End turn 1")
+	check(_d2b_lg(g.state, g.log, 0, false, "thicket") == [th], "D2b: after End turn the thicket still lingers (got %s)" % [_d2b_lg(g.state, g.log, 0, false, "thicket")])
+	check(_d2b_lg(g.state, g.log, 0, false, "rockslide").is_empty(), "D2b: after End turn the Rockslide's rubble is gone (got %s)" % [_d2b_lg(g.state, g.log, 0, false, "rockslide")])
+	check(g.act({"type": "growth", "option": "gather"}) and g.end_turn(), "D2b linger fixture: Gather, End turn 2")
+	check(_d2b_lg(g.state, g.log, 0, false, "thicket").is_empty(), "D2b: once the thicket expires it lingers no more (got %s)" % [_d2b_lg(g.state, g.log, 0, false, "thicket")])
+
+
+# present(): one bramble part per thicket and one rubble part per rockslide; kept by a repeat; they survive skipped
+# tweens; gone from d, they fade then free; clear empties them
+func _d2b_present(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var tm = board.terrain
+	var flat := _lv_flat(tm, m)
+	var lv: Variant = _lv_new() if flat.size() >= 2 else null
+	if lv != null:
+		var c: Vector2i = flat[0]
+		var h: Vector2i = flat[flat.size() - 1]
+		var d := {"thicket": [c], "rockslide": [h]}
+		lv.present(d, tm, false)
+		var br := _cast_parts(lv, "thicket")
+		var rb := _cast_parts(lv, "rockslide")
+		check(br.size() == 1 and _lv_at(br[0], c), "D2b: present builds one 'thicket' part, meta hex %s (%d)" % [c, br.size()])
+		check(rb.size() == 1 and _lv_at(rb[0], h), "D2b: present builds one 'rockslide' part, meta hex %s (%d)" % [h, rb.size()])
+		if br.size() == 1 and rb.size() == 1:
+			var n: int = lv.get_child_count()
+			lv.present(d.duplicate(true), tm, false)
+			check(lv.get_child_count() == n and _cast_parts(lv, "thicket") == br, "D2b: the same thicket and rockslide again add nothing")
+			await process_frame
+			for tw in get_processed_tweens():
+				tw.custom_step(60.0)
+			await process_frame
+			await process_frame
+			check(is_instance_valid(br[0]) and _lv_visible_geo(br[0]) > 0, "D2b: the brambles stay and show after tweens stepped 60 s")
+			check(is_instance_valid(rb[0]) and _lv_visible_geo(rb[0]) > 0, "D2b: the rubble stays and shows after tweens stepped 60 s")
+			lv.present({"rockslide": [h]}, tm, false)
+			check(is_instance_valid(br[0]) and br[0].get_parent() == lv, "D2b: brambles no longer in d fade first (still there at once)")
+			await _ce_settle()
+			check(_cast_parts(lv, "thicket").is_empty(), "D2b: without the thicket its brambles are freed after their tweens")
+			check(_cast_parts(lv, "rockslide") == rb, "D2b: without the thicket the rubble stays")
+			lv.present({}, tm, false)
+			await _ce_settle()
+			check(_cast_parts(lv, "rockslide").is_empty(), "D2b: without the Rockslide its rubble is freed after its tweens")
+		lv.present(d, tm, false)
+		lv.clear()
+		await process_frame
+		check(lv.get_child_count() == 0, "D2b: clear() leaves no brambles or rubble (%d children)" % lv.get_child_count())
+		lv.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+# markers: a shaken landing is labelled "shaken landing", in sea blue; a plain one "landing"
+func _d2b_markers(board) -> void:
+	var s: GameState = Rules.new_game(7)
+	var plain: Vector2i = s.landings[0].hex
+	var keys: Array = s.map.terrain.keys()
+	keys.sort()
+	var other: Variant = null
+	for c in keys:
+		if c != plain and Rules.legal_landing(s, c) and Hex.distance(c, plain) >= 3:
+			other = c
+			break
+	check(other != null, "D2b markers fixture: a second landing hex on seed 7")
+	if other == null:
+		return
+	s.landings.append({"hex": other, "resolve": 3})
+	var mv = MarkerView.new()
+	mv.show_state(s, null, board.terrain)
+	var labels: Array = mv.get_children().filter(func(n): return n is Label3D)
+	var shaken := labels.filter(func(l): return l.text == "shaken landing")
+	var land := labels.filter(func(l): return l.text == "landing")
+	check(shaken.size() == 1, "D2b: a shaken landing is labelled 'shaken landing' once (labels %s)" % [labels.map(func(l): return l.text)])
+	check(land.size() == 1, "D2b: the plain landing keeps its 'landing' label (labels %s)" % [labels.map(func(l): return l.text)])
+	if shaken.size() == 1:
+		var col: Color = shaken[0].modulate
+		check(col.b > col.r and col.b > 0.5, "D2b: the 'shaken landing' label is sea blue (got %s)" % col)
+	mv.free()
+
+
+# the status panel marks a shaken landing "(shaken)"
+func _d2b_status() -> void:
+	var g := Game.new()
+	g.start(7)
+	var hud: Variant = HudR.new()
+	hud.show_game(g)
+	check("Settlers land" in hud._status.text and not "(shaken)" in hud._status.text, "D2b status fixture: a plain landing shows no '(shaken)'")
+	g.state.landings[0]["resolve"] = 3
+	hud.show_game(g)
+	var line: Array = Array(hud._status.text.split("\n")).filter(func(x): return "Settlers land" in x)
+	check(line.size() == 1 and "(shaken)" in line[0], "D2b: the status line of a shaken landing says '(shaken)' (got %s)" % [line])
+	hud.free()
+
+
+# each spirit's hand after Gather is its kit
+func _d2b_hand() -> void:
+	for id in D2B_KITS:
+		var g := Game.new()
+		g.start(7, id)
+		check(g.act({"type": "growth", "option": "gather"}), "D2b hand fixture: Gather (%s)" % id)
+		check(HudR.hand(g.state) == D2B_KITS[id], "D2b: a fresh %s game's hand after Gather is %s (got %s)" % [id, D2B_KITS[id], HudR.hand(g.state)])
