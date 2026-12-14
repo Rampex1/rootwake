@@ -21,19 +21,21 @@ var resolving := false  # End turn is being played back step by step (begin_end_
 var step := 0  # the settler step last applied while resolving (0 before the first)
 var playtest := false  # started by start_playtest: a prepared position for trying cards
 var playtest_focus := Vector2i.ZERO  # in a playtest: the home of the town whose farm or camp Flood can hit
+var event_branch := ""  # optional inter-island event awaiting a decision
 var _preview: GameState
 var _turn_before: Dictionary  # the look when begin_end_turn started
 
 const BUSY := "the settlers are still moving"
 
 
-func start(seed: int, spirit := "moss") -> void:
+func start(seed: int, spirit := "moss", setup := {}) -> void:
 	resolving = false
 	step = 0
 	playtest = false
+	event_branch = ""
 	past = []
 	playtest_focus = Vector2i.ZERO
-	state = Rules.new_game(seed, spirit)
+	state = Rules.new_game(seed, spirit, setup)
 	snapshot = state.clone()
 	log.clear()
 	_preview = null
@@ -137,6 +139,7 @@ func undo() -> bool:
 	if log.is_empty() or resolving:
 		return false
 	var before := _look()
+	event_branch = ""
 	log.pop_back()
 	state.copy_from(snapshot)
 	for a in log:
@@ -151,7 +154,12 @@ func end_turn() -> bool:
 	if not _may_end():
 		return false
 	var before := _look()
-	Rules.resolve_settlers(state)
+	# All session mutations invalidate the preview. Instant resolution can
+	# reuse it while keeping the live map identity and undo snapshot separate.
+	if _preview != null:
+		state.copy_from(_preview)
+	else:
+		Rules.resolve_settlers(state)
 	_finish(before)
 	return true
 
@@ -244,19 +252,26 @@ func add_energy(n: int) -> void:
 ## Each hex's surface and improvement, by value.
 func _look() -> Dictionary:
 	var m := state.map
-	var out := {}
-	for c in m.surface:
-		var i: Variant = m.improvements.get(c)
-		out[c] = [m.surface[c], null if i == null else [i.kind, i.state, i.turn]]
+	# Plain hexes only need their surface enum. Avoid allocating two arrays
+	# per hex per action when comparing previews and replaying long games.
+	var out := m.surface.duplicate()
+	for c in m.improvements:
+		var i: Variant = m.improvements[c]
+		out[c] = [m.surface[c], i.kind, i.state, i.turn]
 	return out
 
 
 ## Hexes whose surface or improvement differ from `before`, sorted.
 func _changed_hexes(before: Dictionary) -> Array[Vector2i]:
-	var now := _look()
+	var m := state.map
 	var out: Array[Vector2i] = []
-	for c in now:
-		if before.get(c) != now[c]:
+	for c in m.surface:
+		var old: Variant = before.get(c)
+		var imp: Variant = m.improvements.get(c)
+		if imp == null:
+			if old is not int or old != m.surface[c]:
+				out.append(c)
+		elif old is not Array or old != [m.surface[c], imp.kind, imp.state, imp.turn]:
 			out.append(c)
 	out.sort()
 	return out
@@ -289,16 +304,28 @@ func _refresh_set(moved: Array[Vector2i]) -> Array[Vector2i]:
 
 func to_save() -> Dictionary:
 	var record: Array = (past + log).duplicate(true)
-	return {"version": SAVE_VERSION, "spirit": state.spirit, "seed": state.seed, "record": record, "turn": state.turn, "digest": state.digest()}
+	var data := {"version": SAVE_VERSION, "spirit": state.spirit, "seed": state.seed, "record": record, "turn": state.turn, "digest": state.digest()}
+	if not state.setup.is_empty():
+		data.setup = state.setup.duplicate(true)
+	if event_branch != "":
+		data.event_branch = event_branch
+	return data
 
 
 ## The game a save describes, or null if it is malformed, has a refused move, or ends in a
 ## different state (a save from an older version of the rules).
 static func from_save(d: Dictionary) -> Game:
-	if d.get("version") != SAVE_VERSION or not Rules.SPIRITS.has(d.get("spirit")) or not d.get("seed") is int or not d.get("record") is Array or not d.get("digest") is int:
+	if d.get("version") != SAVE_VERSION or (not Rules.SPIRITS.has(d.get("spirit")) and not Rules.A.EXTRA.has(d.get("spirit"))) or not d.get("seed") is int or not d.get("record") is Array or not d.get("digest") is int:
 		return null
 	var g := Game.new()
-	g.start(d.seed, d.spirit)
+	var setup: Variant = d.get("setup", {})
+	if not setup is Dictionary or not Rules.A.valid(setup, d.spirit):
+		return null
+	if setup.has("voyage") and not Rules.Expedition.valid(setup.voyage, Rules.POWERS):
+		return null
+	if Rules.A.EXTRA.has(d.spirit) and setup.is_empty():
+		return null
+	g.start(d.seed, d.spirit, setup)
 	for a in d.record:
 		if not a is Dictionary:
 			return null
@@ -307,6 +334,10 @@ static func from_save(d: Dictionary) -> Game:
 				return null
 		elif not g.act(a):
 			return null
+	if d.has("event_branch"):
+		if not d.event_branch is String or not Rules.Expedition.choices(g.state).any(func(route): return route.branch == d.event_branch):
+			return null
+		g.event_branch = d.event_branch
 	if g.state.digest() != d.digest:
 		return null
 	return g
@@ -338,6 +369,10 @@ static func decode(text: String) -> Dictionary:
 		if not (d.get(k) is float or d.get(k) is int):
 			return {}
 		d[k] = int(d[k])
+	if d.get("setup") is Dictionary and d.setup.get("level") is float and d.setup.level == floor(d.setup.level):
+		d.setup.level = int(d.setup.level)
+	if d.get("setup") is Dictionary and d.setup.get("balance") == 2:
+		d.setup.balance = 2
 	d.digest = (d.digest as String).to_int()
 	for a in d.record:
 		if not a is Dictionary:

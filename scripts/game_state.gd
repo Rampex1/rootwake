@@ -12,6 +12,8 @@ enum Result { NONE, WIN, LOSE }
 const FIELDS := ["seed", "turn", "phase", "result", "reason", "roots", "energy", "powers", "used",
 	"spirit", "towns", "owner", "worked", "next_wave", "landings", "thickets", "events"]
 
+var setup := {}
+var stats := {}  # derived by replay, including Classic
 var seed := 0
 var turn := 1
 var phase: int = Phase.GROWTH
@@ -44,6 +46,8 @@ func copy_from(src: GameState) -> void:
 	for f in FIELDS:
 		var v: Variant = src.get(f)
 		set(f, v.duplicate(true) if (v is Array or v is Dictionary) else v)
+	setup = src.setup.duplicate(true)
+	stats = src.stats.duplicate(true)
 	map.copy_from(src.map)
 
 
@@ -54,6 +58,9 @@ func digest() -> int:
 		parts.append(_canon(get(f)))
 	parts.append(_canon(map.surface))
 	parts.append(_canon(map.improvements))
+	if not setup.is_empty():  # preserve Classic v2 digests
+		parts.append(_canon(setup))
+		parts.append(_canon(stats))
 	return hash(parts)
 
 

@@ -99,6 +99,8 @@ var _shown_phase := -1  # the phase _layout last showed (a change animates)
 var _place := {}  # id -> [slot position, scale] where _layout put each shown card (a glide's end)
 var _layout_tw: Tween
 var _picker := Control.new()  # Awaken's choice: a dim backdrop, a title and the offered powers
+var _picker_note: Label
+var evolve_button := Button.new()
 var _picker_row := HBoxContainer.new()
 var _picker_ids: Array = []
 var _zoom := Control.new()  # the enlarged card shown on hover
@@ -176,6 +178,7 @@ func _init() -> void:
 			["Choose one · it joins your hand and you gain %d energy · Esc to choose another growth" % Rules.AWAKEN_ENERGY, _serif, 18, Color("d9e8b8")]]:
 		var l := Label.new()
 		l.text = t[0]
+		_picker_note = l
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.add_theme_font_override("font", t[1])
 		l.add_theme_font_size_override("font_size", t[2])
@@ -237,6 +240,16 @@ func _init() -> void:
 	menu_button.add_theme_color_override("font_color", Color("f3efe2"))
 	menu_button.pressed.connect(func(): menu.emit())
 	root.add_child(menu_button)
+	evolve_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	evolve_button.offset_left = -312
+	evolve_button.offset_right = -142
+	evolve_button.offset_top = 12
+	evolve_button.offset_bottom = 50
+	evolve_button.focus_mode = Control.FOCUS_NONE
+	evolve_button.visible = false
+	evolve_button.add_theme_color_override("font_color", Color("ffda87"))
+	evolve_button.tooltip_text = "Select an evolution. Each power can evolve once per island."
+	root.add_child(evolve_button)
 	_log.bbcode_enabled = true
 	_log.fit_content = true
 	_log.custom_minimum_size.x = 276
@@ -334,21 +347,38 @@ func _ready() -> void:
 static func card(s: GameState, id: String) -> Dictionary:
 	var d: Dictionary = CARDS[id]
 	var names := Rules.offer(s).map(func(p): return "[b]%s[/b]" % p.capitalize()) if id == "awaken" else []
-	var n := {"gather": Rules.GATHER_ENERGY, "awaken": Rules.AWAKEN_ENERGY, "spread": Rules.SPREAD_REACH,
-		"tremor": Rules.TREMOR_DAMAGE, "overgrow": Rules.OVERGROW_DAMAGE, "flood": Rules.FLOOD_DAMAGE,
-		"undertow": Rules.SHAKEN_RESOLVE, "rockslide": Rules.ROCKSLIDE_DAMAGE,
+	var n := {"gather": Rules.gather_gain(s), "awaken": Rules.AWAKEN_ENERGY + int(Rules.A.has(s, "Lantern")), "spread": Rules.spread_reach(s),
+		"tremor": Rules.direct_damage(s, "tremor", Rules.TREMOR_DAMAGE, true), "overgrow": Rules.direct_damage(s, "overgrow", Rules.OVERGROW_DAMAGE, true), "flood": Rules.direct_damage(s, "flood", Rules.FLOOD_DAMAGE, true),
+		"undertow": Rules.arrival_resolve(s), "rockslide": Rules.direct_damage(s, "rockslide", Rules.ROCKSLIDE_DAMAGE, true),
 		"offer": " or ".join(names) if not names.is_empty() else "[b]none left[/b]"}
 	var c := {"title": id.capitalize(), "cost": -1, "flavor": d.flavor, "usable": false, "reason": "",
 		"type": d.type, "text": d.text.format(n)}
-	var reach := "%d of a root" % Rules.POWERS.get(id, {}).get("reach", Rules.RANGE)
-	c.type = c.type.format(n) if id in GROWTH else "POWER · %s · RANGE %d" % [d.type, Rules.POWERS[id].reach]
+	if id == "gather" and Rules.fuel(s) != null:
+		c.text += " Scars forest at %s." % Rules.fuel(s)
+	if Rules.A.revised(s):
+		match id:
+			"mist":
+				c.text = "Cancel a town’s action and deal [b]%d resolve[/b] damage." % Rules.direct_damage(s, id, 1, true)
+			"thicket":
+				c.text = "Block development and landings for %d turns. Blocked work costs its town [b]2 resolve[/b]." % (2 + int(Rules.A.has(s, "Long Winter")) + 2 * int(Rules.A.evolution(s, id) == "Ironwood"))
+			"undertow":
+				c.text += " Removes arrival armor."
+			"tremor":
+				c.text += " Repeats cost 1 extra."
+	var evolution := Rules.A.evolution(s, id)
+	if evolution != "":
+		c.title = evolution
+		c.flavor = id.capitalize() + " · " + Rules.A.PATHS[id][evolution]
+	var distance := Rules.A.reach(s, id, Rules.POWERS.get(id, {}).get("reach", Rules.RANGE))
+	var reach := "%d of a root" % distance
+	c.type = c.type.format(n) if id in GROWTH else "POWER · %s · RANGE %d" % [d.type, distance]
 	var a := action(id)
 	if id in GROWTH:
 		c.reason = Rules.legal(s, a)
 		if c.reason == Rules.NEED_PICK:  # the pick comes after the click
 			c.reason = ""
 		if id == "spread" and s.phase == GameState.Phase.GROWTH:  # legal wants a target; ask for any
-			c.reason = "" if not Rules.targets(s, a).is_empty() else "no untouched land within %d of a root" % Rules.SPREAD_REACH
+			c.reason = "" if not Rules.targets(s, a).is_empty() else "no untouched land within %d of a root" % Rules.spread_reach(s)
 	else:
 		c.cost = Rules.cost(s, id)
 		a.target = Vector2i(1 << 20, 0)  # off the map: legal gives every refusal that comes before the target
@@ -372,6 +402,8 @@ static func click(s: GameState, armed: String, id: String) -> Dictionary:
 
 ## Spirit id's trait text with its numbers. Pure.
 static func trait_text(id: String) -> String:
+	if Rules.A.EXTRA.has(id):
+		return Rules.A.EXTRA[id].text
 	return SPIRITS[id].text.format({"reach": Rules.RIVER_REACH, "range": Rules.AFTERSHOCK_RANGE, "damage": Rules.AFTERSHOCK_DAMAGE})
 
 
@@ -405,6 +437,11 @@ func show_game(g) -> void:
 	_state = g.state
 	_resolving = g.resolving
 	var s: GameState = g.state
+	evolve_button.visible = not g.resolving and s.result == GameState.Result.NONE and not Rules.A.eligible(s).is_empty()
+	evolve_button.text = "Evolve   ·   %d" % Rules.A.remaining(s)
+	if not g.resolving and Rules.Expedition.pending(s):
+		evolve_button.visible = true
+		evolve_button.text = "Choose route"
 	for id in IDS:
 		var c := card(s, id)
 		var b: Button = cards[id]
@@ -427,6 +464,14 @@ func show_game(g) -> void:
 	else:
 		set_armed(_armed)
 	_status.text = _status_text(g)
+	_status.tooltip_text = ""
+	if not g.state.setup.is_empty():
+		var notes := [Rules.A.FACTIONS[g.state.setup.faction]]
+		for title in g.state.setup.relics:
+			notes.append(title + " — " + Rules.A.RELICS.get(title, Rules.A.heirloom_catalog().get(title, "")))
+		for i in range(1, g.state.setup.level + 1):
+			notes.append(Rules.A.LEVELS[i])
+		_status.tooltip_text = "\n".join(notes)
 	var ev: Array = s.events.slice(-8)
 	_log.text = "[color=#a9a391]EVENTS[/color]\n" + ("\n".join(ev) if not ev.is_empty() else "[i]nothing yet[/i]")
 	if _hovered != "":
@@ -602,6 +647,8 @@ func set_armed(id: String) -> void:
 ## Awaken's picker, open while Awaken is armed: a full-size face per power on offer; a click on
 ## one emits picked(id).
 func _show_picker() -> void:
+	if _state != null:
+		_picker_note.text = "Choose one · it joins your hand and you gain %d energy · Esc to choose another growth" % (Rules.AWAKEN_ENERGY + int(Rules.A.has(_state, "Lantern")))
 	_picker.visible = _armed == "awaken" and _state != null and not _resolving
 	if not _picker.visible:
 		return
@@ -800,6 +847,9 @@ func _label(parent: Control, n: String, r: Rect2, font: Font, px: int, col: Colo
 
 
 func _fill(face: Control, c: Dictionary) -> void:
+	var finish: String = _state.setup.get("frame", "Original") if _state != null else "Original"
+	var tint := {"Original": Color.WHITE, "Verdant": Color("adffc1"), "Moonlit": Color("b5d4ff"), "Ascended": Color("ffcf76")}
+	(face.get_node("Frame") as TextureRect).self_modulate = tint[finish]
 	(face.get_node("Title") as Label).text = c.title
 	(face.get_node("Gem") as Label).text = str(c.cost) if c.cost >= 0 else "✦"
 	(face.get_node("Type") as Label).text = c.type
@@ -827,9 +877,22 @@ func _status_text(g) -> String:
 	var over := s.phase == GameState.Phase.OVER
 	var phase: String = GameState.Phase.keys()[s.phase]
 	var out := ("[color=#ffd34d]PLAYTEST[/color] · " if g.playtest else "") + "[color=#b9d7a8]SEED %d[/color]\n[font_size=24][b]Turn %d[/b][/font_size] of %d   [color=#9fd38a]%s[/color]\n" % [s.seed, s.turn, Rules.LAST_TURN, phase]
-	var sp: Dictionary = SPIRITS[s.spirit]
-	out += "[color=#b9d7a8]%s[/color] · [b]%s[/b]: [color=#cfc9b6]%s[/color]\n" % [sp.name, sp.trait, trait_text(s.spirit)]
+	var sp: Dictionary = Rules.A.EXTRA[s.spirit] if Rules.A.EXTRA.has(s.spirit) else SPIRITS[s.spirit]
+	var trait_info: Array = Rules.A.PASSIVES[s.spirit] if s.setup.get("alternate", false) else [sp.trait, trait_text(s.spirit)]
+	out += "[color=#b9d7a8]%s[/color] · [b]%s[/b]: [color=#cfc9b6]%s[/color]\n" % [s.spirit.capitalize(), trait_info[0], trait_info[1]]
 	var next := "" if over or g.resolving else "  [color=#9fd38a]+%d next turn[/color]" % (g.preview().energy - s.energy)
+	if not s.setup.is_empty():
+		if Rules.Expedition.active(s):
+			out += "[b]" + Rules.Expedition.title(s) + "[/b]\n"
+			var biome := Rules.Expedition.biome(s)
+			out += "%s · %s\n" % [biome, Rules.Expedition.BIOMES[biome]]
+			if Rules.Expedition.final_island(s):
+				out += "Clear every wave and supporting town to break the capital’s shield.\n"
+		out += "[color=#ffd384]" + Rules.A.summary(s) + "[/color]\n"
+		if s.setup.forecast:
+			out += Rules.A.forecast(s.seed) + "\n"
+			if s.turn % 3 == 0:
+				out += Rules.A.WEATHER[Rules.A.weather(s.seed, s.turn)] + "\n"
 	out += "Energy [b]%d[/b]%s\n" % [s.energy, next]
 	var sl := Rules.scar_land(s)
 	var limit := Rules.scar_limit(sl.y)
@@ -843,8 +906,15 @@ func _status_text(g) -> String:
 		if not t.alive:
 			out += "Town %d  [color=#a9a391]left[/color]\n" % t.id
 			continue
-		var pips := "[color=#e6c45a]%s[/color][color=#555]%s[/color]" % ["■".repeat(t.resolve), "■".repeat(Rules.MAX_RESOLVE - t.resolve)]
-		out += "Town %d  %s  [color=#f0cf5a]%s[/color]\n" % [t.id, pips, "…" if g.resolving else t.intent.kind + " next"]
+		var pips := "[color=#e6c45a]%s[/color][color=#555]%s[/color]" % ["■".repeat(t.resolve), "■".repeat(maxi(0, t.get("cap", Rules.MAX_RESOLVE) - t.resolve))]
+		var title := "Capital" if t.get("capital", false) else "Town %d" % t.id
+		if Rules.Expedition.shielded(s, t, Rules.A.waves(s, Rules.WAVES).size()):
+			title += " (shield)"
+		elif not s.setup.is_empty():
+			var farmed := s.worked.keys().any(func(c): return s.owner.get(c) == t.id)
+			if Rules.A.armor(s, t, farmed) > 0:
+				title += " (-1)"
+		out += "%s  %s  [color=#f0cf5a]%s[/color]\n" % [title, pips, "…" if g.resolving else t.intent.kind + " next"]
 	for l in s.landings:
 		out += "[color=#ffb066]⚑ Settlers land at %s after this turn%s[/color]\n" % [l.hex, " (shaken)" if l.has("resolve") else ""]
 	if over:

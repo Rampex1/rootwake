@@ -55,10 +55,10 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 		match action.get("option"):
 			"gather":
 				out.append(_e("motes", null, roots, "", GOLD))
-				out.append(_e("text", first, [], "+%d energy" % Rules.GATHER_ENERGY, GOLD))
+				out.append(_e("text", first, [], "+%d energy" % (after.energy - before.energy), GOLD))
 			"awaken":
 				out.append(_e("motes", null, roots, "", GOLD))
-				out.append(_e("text", first, [], "+%d energy" % Rules.AWAKEN_ENERGY, GOLD))
+				out.append(_e("text", first, [], "+%d energy" % (after.energy - before.energy), GOLD))
 				out.append(_e("text", first, [], "%s awakens" % str(action.pick).capitalize(), GOLD))
 			"spread":
 				var e := _e("ring", c, [], "", GREEN)
@@ -81,7 +81,7 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			out.append(_e("mist", c, [], "", MIST))
 			out.append(_e("text", c, [], "loses its way", MIST))
 		"flood":
-			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.has(h))
+			var hexes: Array = Rules.impact_area(after, action.id, c).filter(func(h): return after.map.terrain.has(h))
 			hexes.sort()
 			out.append(_e("flood", c, hexes, "", Color("5aa9e6")))
 		"thicket":
@@ -90,7 +90,7 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			out.append(_e("undertow", c, [], "", Color("5aa9e6")))
 			out.append(_e("text", c, [], "shaken", Color("5aa9e6")))
 		"rockslide":
-			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
+			var hexes: Array = Rules.impact_area(after, action.id, c).filter(func(h): return after.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
 			hexes.sort()
 			out.append(_e("rockslide", c, hexes, "", AMBER))
 	for ev in after.events.slice(before.events.size()):  # Cairn's Aftershock reaching a town
@@ -125,7 +125,7 @@ static func linger(s: GameState, log: Array, step: int, resolving: bool) -> Dict
 				if not (resolving and step >= 1) and s.towns.any(func(t): return t.alive and t.home == c):
 					mist.append(c)  # (a town that has left has nothing to lose its way)
 			"flood":
-				var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return s.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
+				var hexes: Array = Rules.impact_area(s, "flood", c).filter(func(h): return s.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
 				hexes.sort()
 				flood.append({"hex": c, "hexes": hexes})
 			"tremor", "overgrow", "rockslide":

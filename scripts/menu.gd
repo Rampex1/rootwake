@@ -5,6 +5,8 @@ extends CanvasLayer
 const Rules = preload("res://scripts/rules.gd")
 const Hud = preload("res://scripts/hud.gd")
 
+signal awakening
+signal journal
 signal new_game
 signal load_game
 signal playtest
@@ -172,6 +174,8 @@ func _build_select() -> void:
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	buttons.add_theme_constant_override("separation", 16)
 	buttons.add_child(_button(back_button, "Back", back, false))
+	buttons.add_child(_button(Button.new(), "Journal", journal.emit, false))
+	buttons.add_child(_button(Button.new(), "Awakening", awakening.emit, false))
 	buttons.add_child(_button(begin_button, "Begin", func(): begin.emit(selected), true))
 	col.add_child(buttons)
 

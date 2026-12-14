@@ -44,6 +44,9 @@ var effects := EffectsView.new()
 var linger := LingerView.new()  # Mist's fog and Flood's water, for as long as they last
 var sound := Sound.new()
 var menu := Menu.new()
+var island_panel := preload("res://scripts/island_panel.gd").new()
+var profile := preload("res://scripts/island_profile.gd").new()
+var _reported := false
 ## The autosave file; off ("") in headless runs, so tests never touch a real save (they set it).
 var save_path := "" if DisplayServer.get_name() == "headless" else "user://save.json"
 var _cheated := false  # F9 was used in this game: it no longer autosaves
@@ -86,6 +89,39 @@ func _ready() -> void:
 	add_child(sound)
 	hud.cue.connect(sound.cue)
 	add_child(menu)
+	add_child(island_panel)
+	island_panel.menu = menu
+	island_panel.player = profile
+	menu.journal.connect(func(): island_panel.show_journal(profile))
+	menu.awakening.connect(func(): island_panel.configure(menu.selected, _seed, profile.unlocked(menu.selected), profile.mastery(menu.selected)))
+	island_panel.launch.connect(func(config, island): _begin_spirit(island_panel.chosen, config, island))
+	island_panel.home.connect(_to_menu)
+	hud.evolve_button.pressed.connect(func():
+		if game != null and not game.resolving:
+			_flush_landings()
+			_disarm()
+			if Rules.Expedition.pending(game.state):
+				island_panel.results(game.state, Rules.scar_land(game.state).x, "", game.event_branch)
+			else:
+				island_panel.show_evolution(game.state))
+	island_panel.evolve.connect(func(action):
+		if game != null and game.act(action):
+			sound.cue("click")
+			_after())
+	island_panel.checkpoint.connect(func(branch):
+		if game != null and Rules.Expedition.pending(game.state):
+			game.event_branch = branch
+			_autosave())
+	island_panel.travel.connect(func(branch, decision):
+		var route := Rules.Expedition.advance(game.state, branch, decision)
+		if not route.is_empty():
+			_start_game(route.seed, false, _spirit, route.setup, _cheated))
+	island_panel.replay.connect(func():
+		if Rules.Expedition.active(game.state):
+			var origin := Rules.Expedition.restart(game.state)
+			_start_game(origin.seed, false, _spirit, origin.setup)
+		else:
+			_start_game(_seed, false, _spirit, game.state.setup))
 	menu.cue.connect(sound.cue)
 	menu.new_game.connect(_new_game)
 	menu.begin.connect(_begin_spirit)
@@ -110,6 +146,8 @@ func _ready() -> void:
 		_muted = bool(cf.get_value("audio", "muted", false))
 		var sp: Variant = cf.get_value("game", "spirit", "moss")
 		_saved_spirit = sp if sp is String and Rules.SPIRITS.has(sp) else "moss"
+	if save_path != "":
+		profile.load_file(save_path.get_base_dir().path_join("island_profile.json"))
 	_debug = debug
 	_test_run = debug or DisplayServer.get_name() == "headless"
 	_spirit = "moss" if _test_run else _saved_spirit  # screenshots and tests don't depend on the last click
@@ -199,26 +237,28 @@ func _generate(seed: int) -> void:
 
 ## Game mode: a new game on `seed`; the board shows its map (one full build). `playtest`: a
 ## prepared mid-game position where every card can be tried (Game.start_playtest).
-func _start_game(seed: int, playtest := false, spirit := "moss") -> void:
+func _start_game(seed: int, playtest := false, spirit := "moss", setup := {}, practice := false) -> void:
 	var g := Game.new()
 	if playtest:
 		g.start_playtest(seed, spirit)
 	else:
-		g.start(seed, spirit)
-	_begin(g)
+		g.start(seed, spirit, setup)
+	_begin(g, practice)
 	if playtest:
 		rig.focus(Hex.to_world(game.playtest_focus), PLAYTEST_ZOOM)  # the town every power can reach
 
 
 ## Shows game `g` (new or loaded): builds its board and the HUD.
-func _begin(g: Game) -> void:
+func _begin(g: Game, practice := false) -> void:
 	_flush_landings()
 	effects.clear()
 	linger.clear()
 	menu.hide_all()
 	var t0 := Time.get_ticks_usec()
 	game = g
-	_cheated = false
+	_reported = false
+	island_panel.hide()
+	_cheated = practice
 	_seed = g.state.seed  # a playtest may settle on a later seed: N then stays on this island
 	map = game.state.map
 	board.build(map)
@@ -425,19 +465,23 @@ func _undo() -> void:
 
 ## New game: choose a spirit first (Begin starts it).
 func _new_game() -> void:
-	menu.show_select(_spirit)
+	menu.show_select(_classic_spirit())
 
 
-func _begin_spirit(spirit: String) -> void:
+func _classic_spirit() -> String:
+	return Rules.A.EXTRA[_spirit].requires if Rules.A.EXTRA.has(_spirit) else _spirit
+
+
+func _begin_spirit(spirit: String, setup := {}, island := _seed) -> void:
 	_spirit = spirit
-	if spirit != _saved_spirit and not _debug:  # only a new choice writes settings.cfg; debug runs never do
+	if Rules.SPIRITS.has(spirit) and spirit != _saved_spirit and not _debug:  # only a new choice writes settings.cfg; debug runs never do
 		_saved_spirit = spirit
 		_save_settings()
-	_start_game(_seed, false, spirit)
+	_start_game(island, false, spirit, setup)
 
 
 func _playtest() -> void:
-	_start_game(_seed, true, _spirit)
+	_start_game(_seed, true, _classic_spirit())
 
 
 func _has_save() -> bool:
@@ -485,12 +529,12 @@ func _to_menu() -> void:
 func _autosave() -> void:
 	if not _saving() or game.resolving:
 		return
-	if game.state.phase == GameState.Phase.OVER:
+	if game.state.phase == GameState.Phase.OVER and not Rules.Expedition.pending(game.state):
 		_saved = ""
 		if FileAccess.file_exists(save_path):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
 		return
-	if game.past.is_empty() and game.log.is_empty():
+	if game.past.is_empty() and game.log.is_empty() and not (Rules.Expedition.active(game.state) and Rules.Expedition.stage(game.state) > 1):
 		return  # nothing played yet: an existing save stays until the first move
 	var text := Game.encode(game.to_save())
 	if text == _saved:
@@ -536,6 +580,15 @@ func _after() -> void:
 	hud.show_game(game)
 	_update_info()
 	_autosave()
+	if not over:
+		_reported = false
+	elif not _reported and not _abandon and not _test_run and not game.playtest:
+		_reported = true
+		var scars := Rules.scar_land(game.state).x
+		var note := "Practice game   ·   Records disabled"
+		if _saving():
+			note = profile.finish(game.state, scars, save_path.get_base_dir().path_join("island_profile.json"))
+		island_panel.results(game.state, scars, note, game.event_branch)
 
 
 ## What this turn's landed plays leave on the island: Mist's fog until the towns act, Flood's water
@@ -600,6 +653,10 @@ func _perf(budget_ms: float) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	if island_panel.visible:
+		if e is InputEventKey and e.pressed and e.keycode == KEY_ESCAPE:
+			island_panel.back()
+		return
 	if menu.main_visible() or menu.pause_visible() or menu.select_visible():  # the board takes no clicks under a menu
 		if e is InputEventKey and e.pressed and not e.echo:
 			if menu.pause_visible():
@@ -639,6 +696,11 @@ func _unhandled_input(e: InputEvent) -> void:
 
 
 func _key(k: Key) -> void:
+	if game != null and Rules.Expedition.active(game.state) and k in [KEY_R, KEY_N]:
+		if not game.resolving:
+			game.refusal = "Use the menu to leave this expedition."
+			_after()
+		return
 	if game != null and game.resolving:  # Space / Esc / Enter skip the settlers' turn; R / N first finish it
 		if k in [KEY_SPACE, KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_R, KEY_N, KEY_P]:
 			_abandon = k in [KEY_R, KEY_N, KEY_P]
@@ -650,7 +712,7 @@ func _key(k: Key) -> void:
 			if game == null:
 				_generate(randi())
 			else:
-				_start_game(randi(), false, _spirit)
+				_start_game(randi(), false, _spirit, game.state.setup)
 		KEY_G:
 			_grid = not _grid
 			board.set_grid(_grid)
@@ -659,9 +721,9 @@ func _key(k: Key) -> void:
 			sound.set_levels(_music, _sfx, _muted)
 			_save_settings()
 		KEY_N:
-			_start_game(_seed, false, _spirit)
+			_start_game(_seed, false, _spirit if game != null else _classic_spirit(), game.state.setup if game != null else {})
 		KEY_P:
-			_start_game(_seed, true, _spirit)
+			_start_game(_seed, true, _classic_spirit())
 	if game == null:
 		return
 	match k:
