@@ -69,7 +69,7 @@ const CARDS := {
 ## (D5: 60%+ easy, 40-59% medium, under 40% tricky).
 const SPIRITS := {
 	"moss": {"name": "Moss", "epithet": "the old forest", "trait": "Deep roots",
-		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves.", "difficulty": "medium"},
+		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves.", "difficulty": "tricky"},
 	"tide": {"name": "Tide", "epithet": "the rivers and the shore", "trait": "River reach",
 		"text": "Your powers reach a hex by a river up to {reach} from a root.", "plays": "Strike far along the rivers; meet settlers at the shore.", "difficulty": "medium"},
 	"cairn": {"name": "Cairn", "epithet": "the stone beneath", "trait": "Aftershock",
