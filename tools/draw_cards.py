@@ -732,6 +732,78 @@ SCENES["windseed"] = (
     + finish())
 
 
+# Quake: dusk over a valley; the spirit stamps and the ground cracks in glowing rings that reach three villages.
+SCENES["quake"] = (
+    sky([(0, "#1a1a34"), (0.5, "#4e3a5a"), (0.85, "#c0644e"), (1, "#e89a5a")])
+    + clouds("#2e2440", "#ffa880", 89, h=96, lit_op=0.6)
+    + '<g filter="url(#blur1)"><path fill="#5a4a62" d="M-5 120 L30 100 L60 112 L96 92 L130 110 L170 96 L204 112 L240 94 L270 108 V150 H-5Z"/></g>'
+    + '<rect y="110" width="264" height="36" fill="#c0644e" opacity="0.16" filter="url(#haze)"/>'
+    + '<path fill="#5a4636" filter="url(#soilTex)" d="M-5 134 C60 126 180 126 270 132 V215 H-5Z"/>'
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<ellipse cx="132" cy="176" rx="{rx}" ry="{rx*0.27:.1f}" stroke="#ff8a2a" stroke-width="{w+5}" opacity="0.4" stroke-dasharray="{dash}" filter="url(#glow)"/>'
+              f'<ellipse cx="132" cy="176" rx="{rx}" ry="{rx*0.27:.1f}" stroke="#ffd080" stroke-width="{w}" stroke-dasharray="{dash}"/>'
+              for rx, w, dash in [(40, 2.2, "18 5 9 6"), (78, 1.8, "26 7 14 9 20 6"), (118, 1.4, "30 10 18 12 24 9")])
+    + "".join(f'<path d="M{132+math.cos(a)*30:.0f} {176+math.sin(a)*8:.0f} L{132+math.cos(a)*120:.0f} {176+math.sin(a)*32:.0f}" stroke="#ffb860" stroke-width="1" opacity="0.7" stroke-dasharray="6 4"/>'
+              for a in [0.3, 1.2, 2.0, 2.9, 3.6, 4.4, 5.3, 6.0])
+    + '</g>'
+    + house(34, 166, 1.0, -16) + house(52, 162, 0.8, 12, "#7d3a2c")
+    + house(214, 162, 1.0, 14) + house(232, 168, 0.85, -10, "#7d3a2c")
+    + house(122, 204, 1.1, 8) + house(148, 206, 0.9, -12, "#7d3a2c")
+    + spirit(132, 172, 0.84, "down", "stone", light="back", rim="#ffc08a", rune_col="#ffb347")
+    + '<g filter="url(#dust)" fill="#d8a882" opacity="0.5"><ellipse cx="44" cy="164" rx="30" ry="8"/><ellipse cx="222" cy="164" rx="30" ry="8"/><ellipse cx="134" cy="204" rx="34" ry="8"/></g>'
+    + "".join(f'<polygon points="{x},{y} {x+rnd(3, 7):.0f},{y+rnd(-2, 2):.0f} {x+rnd(1, 5):.0f},{y+rnd(3, 7):.0f}" fill="#8a7462" transform="rotate({rnd(0, 90):.0f} {x} {y})"/>'
+              for x, y in [(74, 150), (190, 148), (100, 140), (166, 138), (60, 186), (206, 190)])
+    + finish())
+
+# Squall: a storm at sea; the spirit raises a gale from the shore and the settlers' boat is driven back out.
+SCENES["squall"] = (
+    sky([(0, "#0e1626"), (0.5, "#2c3c52"), (1, "#5a6c7c")])
+    + clouds("#141c2c", "#8aa0b8", 97, h=130, lit_op=0.5, cover=-1.0)
+    + '<path fill="#1e3448" d="M-5 120 C60 114 180 116 270 112 V215 H-5Z"/>'
+    + "".join(f'<path d="M{x} {y} q10 -6 20 0 q10 -6 20 0" fill="none" stroke="#cfe4f2" stroke-width="1.2" opacity="{op}" filter="url(#foam)"/>'
+              for x, y, op in [(150, 128, 0.5), (200, 136, 0.6), (120, 146, 0.5), (220, 152, 0.7), (160, 160, 0.6), (96, 166, 0.5)])
+    + '<g transform="translate(206 130) rotate(-12)">'
+    + '<path d="M-22 0 L22 0 L16 9 L-16 9Z" fill="#4a3222"/><path d="M-22 0 L22 0" stroke="#7a5a3a" stroke-width="1.4"/>'
+    + '<path d="M0 0 L0 -30" stroke="#3a2a1f" stroke-width="1.6"/><path d="M1 -29 C14 -24 18 -12 14 -2 L1 -2Z" fill="#cbbd9e"/>'
+    + '<path d="M-14 0 v-4 M-8 0 v-5 M-2 0 v-4" stroke="#1a1614" stroke-width="2.2" stroke-linecap="round"/></g>'
+    + '<g filter="url(#foam)" fill="none" stroke="#e8f6ff" stroke-linecap="round"><path d="M180 142 C194 136 214 136 232 142" stroke-width="2" opacity="0.8"/></g>'
+    + '<path fill="#8a7a5a" filter="url(#soilTex)" d="M-5 170 C30 160 70 158 96 166 C110 172 120 186 128 215 H-5Z"/>'
+    + '<path fill="#b0a07a" opacity="0.6" d="M60 162 C80 160 96 166 110 176 C98 172 84 168 60 166Z"/>'
+    + spirit(52, 188, 0.86, "reach", "water", light="right", rim="#d8eeff", rune_col="#6fd0ff")
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<path d="{d}" stroke="#e0f0ff" stroke-width="{w}" opacity="{op}" filter="url(#wobble)"/>'
+              for d, w, op in [("M86 112 C120 104 150 108 190 102 C214 98 234 104 252 98", 2.4, 0.55), ("M90 124 C126 120 160 126 196 118", 1.6, 0.45),
+                               ("M84 100 C110 90 140 92 170 86", 1.4, 0.4), ("M94 136 C130 134 150 140 176 138", 1.2, 0.35), ("M100 92 C140 78 190 80 240 72", 1, 0.3)])
+    + '</g>'
+    + motes([(rnd(100, 250), rnd(80, 150), rnd(0.6, 1.2)) for _ in range(12)], "#bfe2ff", "#f4fcff")
+    + rain(160)
+    + finish())
+
+# Wellspring: a riverbank at dawn; at the spirit's roots a spring wells up, water and gold light rising.
+SCENES["wellspring"] = (
+    sky([(0, "#1e2c48"), (0.5, "#5a6a8a"), (0.85, "#e8b888"), (1, "#f4d4a0")])
+    + clouds("#34405e", "#ffe0b8", 103, h=100, lit_op=0.6)
+    + orb(214, 108, 12, "#fff0c8", halo=60, halo_op=0.8)
+    + '<g filter="url(#blur1)"><path fill="#5a6a72" d="M-5 116 C50 106 120 110 170 114 C210 106 240 104 270 110 V140 H-5Z"/>'
+    + pines(range(-2, 270, 10), 118, 0.55, "#3e5058") + '</g>'
+    + '<path fill="#5f8a44" filter="url(#grassTex)" d="M-5 134 C70 126 180 126 270 132 V215 H-5Z"/>'
+    + '<path fill="url(#water)" d="M150 134 C170 150 176 170 210 186 C236 198 254 206 270 208 V215 H180 C160 200 150 182 134 166 C124 154 128 142 140 134Z"/>'
+    + '<linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8ac0dc"/><stop offset="1" stop-color="#2a6a90"/></linearGradient>'
+    + '<path d="M150 150 C160 166 176 180 206 192 M144 140 C150 150 156 160 168 170" fill="none" stroke="#e8f6ff" stroke-width="1" opacity="0.6" filter="url(#foam)"/>'
+    + spirit(100, 176, 0.84, "raise", "water", light="right", rim="#ffe8b8", rune_col="#6fd0ff")
+    + '<ellipse cx="100" cy="182" rx="26" ry="6" fill="#4a8ab0" opacity="0.9"/>'
+    + '<ellipse cx="100" cy="182" rx="40" ry="10" fill="#ffd27a" opacity="0.35" filter="url(#glowBig)"/>'
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<path d="M100 182 C{100+dx*0.4:.0f} {150} {100+dx*0.8:.0f} {120} {100+dx:.0f} {178}" stroke="url(#ribbon)" stroke-width="{w}" opacity="0.8" filter="url(#wobble)"/>'
+              for dx, w in [(-30, 2.4), (-14, 2), (14, 2), (30, 2.4), (0, 3)])
+    + '<linearGradient id="ribbon" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#4a9ad0"/><stop offset="1" stop-color="#e8f8ff"/></linearGradient>'
+    + '</g>'
+    + '<g fill="#e6f6ff">' + "".join(f'<circle cx="{rnd(70, 130):.0f}" cy="{rnd(108, 170):.0f}" r="{rnd(0.8, 1.8):.1f}" opacity="0.85"/>' for _ in range(16)) + '</g>'
+    + motes([(rnd(70, 130), rnd(90, 160), rnd(0.8, 1.6)) for _ in range(12)], "#ffd27a", "#fff6d8")
+    + blades(-5, 140, 186, 210, 110, ["#6f9a3a", "#8aae4a", "#a6c060"])
+    + finish())
+
+
 def portraits():
     """The select screen's portraits, 360x200: each spirit at home, lit, larger than on a card."""
     global W, H

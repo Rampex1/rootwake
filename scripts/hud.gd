@@ -14,7 +14,7 @@ signal cue(name: String)  # a sound for main to play (sound.gd)
 signal levels_changed(music: float, sfx: float)  # linear 0..1
 signal menu  # the Menu button: open the pause menu
 
-const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed"]
+const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed", "quake", "squall", "wellspring"]
 const GROWTH := ["gather", "awaken", "spread"]
 const INSTANT := ["gather"]  # played on click; Awaken waits for a pick, the other cards for a hex
 const FACE := Vector2(300, 420)  # card face size (the frame PNGs at 1x)
@@ -57,16 +57,23 @@ const CARDS := {
 		"text": "This scar and every scar beside it grow wild again."},
 	"windseed": {"element": "bloom", "flavor": "“The wind remembers where to plant.”", "type": "WILD LAND",
 		"text": "A new root takes hold here."},
+	"quake": {"element": "stone", "flavor": "“The whole valley drew one breath.”", "type": "ANY LAND",
+		"text": "Every town within [b]{quake_range}[/b] loses [b]{quake} resolve[/b]."},
+	"squall": {"element": "water", "flavor": "“The sea has not said yes.”", "type": "A LANDING",
+		"text": "The landing is blown to the shore farthest from your roots."},
+	"wellspring": {"element": "water", "flavor": "“Drink deep; the river owes you.”", "type": "A ROOT BY A RIVER",
+		"text": "Gain [b]{wellspring} energy[/b]. Once a turn."},
 }
 ## Each spirit as the player meets it (the select panel, the status line); {reach}, {range} and
-## {damage} are filled from the trait's numbers in Rules (trait_text).
+## {damage} are filled from the trait's numbers in Rules (trait_text); difficulty from the bots' greedy win rate
+## (D5: 60%+ easy, 40-59% medium, under 40% tricky).
 const SPIRITS := {
 	"moss": {"name": "Moss", "epithet": "the old forest", "trait": "Deep roots",
-		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves."},
+		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves.", "difficulty": "medium"},
 	"tide": {"name": "Tide", "epithet": "the rivers and the shore", "trait": "River reach",
-		"text": "Your powers reach a hex by a river up to {reach} from a root.", "plays": "Strike far along the rivers; meet settlers at the shore."},
+		"text": "Your powers reach a hex by a river up to {reach} from a root.", "plays": "Strike far along the rivers; meet settlers at the shore.", "difficulty": "medium"},
 	"cairn": {"name": "Cairn", "epithet": "the stone beneath", "trait": "Aftershock",
-		"text": "When a town leaves, every town within {range} loses {damage} resolve, and that can chain.", "plays": "Line them up, break one town and topple its neighbours."},
+		"text": "When a town leaves, every town within {range} loses {damage} resolve, and that can chain.", "plays": "Line them up, break one town and topple its neighbours.", "difficulty": "easy"},
 }
 const INK := {  # element -> [type line, footer number]
 	"growth": [Color("e9e2c0"), Color("c9b98a")], "stone": [Color("ecdccb"), Color("b8aa9a")],
@@ -345,6 +352,7 @@ static func card(s: GameState, id: String) -> Dictionary:
 	var n := {"gather": Rules.GATHER_ENERGY, "awaken": Rules.AWAKEN_ENERGY, "spread": Rules.SPREAD_REACH,
 		"tremor": Rules.TREMOR_DAMAGE, "overgrow": Rules.OVERGROW_DAMAGE, "flood": Rules.FLOOD_DAMAGE,
 		"undertow": Rules.SHAKEN_RESOLVE, "rockslide": Rules.ROCKSLIDE_DAMAGE, "dread": Rules.DREAD_AT,
+		"quake_range": Rules.QUAKE_RANGE, "quake": Rules.QUAKE_DAMAGE, "wellspring": Rules.WELLSPRING_ENERGY,
 		"offer": " or ".join(names) if not names.is_empty() else "[b]none left[/b]"}
 	var c := {"title": id.capitalize(), "cost": -1, "flavor": d.flavor, "usable": false, "reason": "",
 		"type": d.type, "text": d.text.format(n)}

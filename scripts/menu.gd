@@ -206,7 +206,7 @@ func _spirit_card(id: String) -> Button:
 	body.add_child(_text(sp.name, _serif_bold, 32, Color("f3efe2")))
 	body.add_child(_text(sp.epithet, _serif_italic, 16, Color("b9d7a8")))
 	var starts: Array = Rules.SPIRITS[id].start.map(func(p): return p.capitalize())
-	for pair in [["TRAIT · " + sp.trait.to_upper(), Hud.trait_text(id)], ["STARTS WITH", " · ".join(starts)], ["PLAYS LIKE", sp.plays]]:
+	for pair in [["TRAIT · " + sp.trait.to_upper(), Hud.trait_text(id)], ["STARTS WITH", " · ".join(starts)], ["PLAYS LIKE", sp.plays], ["DIFFICULTY", sp.difficulty.to_upper()]]:
 		body.add_child(_text(pair[0], _serif_bold, 12, Color("e6c45a")))
 		body.add_child(_text(pair[1], _serif, 16, Color("ece6d4")))
 	b.custom_minimum_size.y = 520

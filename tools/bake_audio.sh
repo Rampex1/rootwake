@@ -85,6 +85,12 @@ bake wind_1 "$DL/wind.wav" -9
 bake windseed_1 "$DL/wind.wav" -10 "atrim=0:1.8,highpass=f=500,afade=t=in:d=0.4,afade=t=out:st=1.1:d=0.7"
 # Dread: the stones, far lower, muffled, with an echo
 bake dread_1 "$RPG/stones_03.ogg" -6 "$LOW,asetrate=44100*0.55,aresample=44100,lowpass=f=900,aecho=0.8:0.5:300:0.35"
+# Quake: the rock break, far lower and muffled, with a rolling double echo
+bake quake_1 "$BFH/bfh1_rock_breaking_01.ogg" -4 "asetrate=44100*0.6,aresample=44100,lowpass=f=1200,aecho=0.8:0.6:250|500:0.4|0.25"
+# Squall: the wind, quicker and gusting
+bake squall_1 "$DL/wind.wav" -8 "atempo=1.3,highpass=f=300,tremolo=f=3:d=0.6"
+# Wellspring: a splash, brighter, welling in echoes
+bake wellspring_1 "$WAT/splash_01.ogg" -7 "asetrate=44100*1.2,aresample=44100,aecho=0.6:0.5:120|240:0.35|0.2,apad=pad_dur=0.3"
 # hits
 bake thud_1  "$BFH/bfh1_wood_hit_02.ogg" -8 "asetrate=44100*0.85,aresample=44100"
 bake thud_2  "$BFH/bfh1_hit_02.ogg"      -8 "asetrate=44100*0.85,aresample=44100"

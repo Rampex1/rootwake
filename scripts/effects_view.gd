@@ -31,7 +31,8 @@ const SHAKE := 0.06  # camera offset at the start of a shake (world units at the
 const FLASH := {"motes": Color("ffd36a"), "ring": Color("ffd36a"), "tremor": Color("ffb347"),
 	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff"),
 	"thicket": Color("c0e07a"), "undertow": Color("4aa8e0"), "rockslide": Color("ffb347"),
-	"wisp": Color("cfeeff"), "dread": Color("9a6ab0"), "regrow": Color("a6e07a"), "windseed": Color("fff0c0")}
+	"wisp": Color("cfeeff"), "dread": Color("9a6ab0"), "regrow": Color("a6e07a"), "windseed": Color("fff0c0"),
+	"quake": Color("ffb347"), "squall": Color("bfe2ff"), "wellspring": Color("ffd27a")}
 const AFTERSHOCK_DELAY := 0.35  # the shock reaches a town this long after the play lands
 const AMBER := Color("ffb347")
 
@@ -109,6 +110,16 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			out.append(_e("regrow", c, hexes, "", GREEN))
 		"windseed":
 			out.append(_e("windseed", c, [], "", GREEN))
+		"quake":  # the hit towns' homes, in id order (the order they shake)
+			var homes: Array = before.towns.filter(func(t): return t.alive and Hex.distance(t.home, c) <= Rules.QUAKE_RANGE).map(func(t): return t.home)
+			out.append(_e("quake", c, homes, "", AMBER))
+		"squall":
+			var to: Vector2i = Rules.squall_to(before, c)
+			out.append(_e("squall", to, [c, to], "", Color("bfe2ff")))
+			out.append(_e("text", to, [], "blown away", Color("bfe2ff")))
+		"wellspring":
+			out.append(_e("wellspring", c, [], "", GOLD))
+			out.append(_e("text", c, [], "+%d energy" % Rules.WELLSPRING_ENERGY, GOLD))
 	for ev in after.events.slice(before.events.size()):  # Cairn's Aftershock reaching a town
 		if ev.begins_with("aftershock hits town "):
 			out.append(_e("aftershock", after.towns[int(ev.trim_prefix("aftershock hits town "))].home, [], "", AMBER))
@@ -294,6 +305,24 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 			var at := ground(terrain, e.hex, 0.06)
 			_burst(at + Vector3(0, 1.2, 0), Color("fff0c0"), 20, 1.2, Vector3.DOWN, 40.0, Vector2(0.3, 0.7), 0.4, 0.05, SPARK).set_meta("part", "seeds")
 			_mark(at, GREEN, RING, 0.3, 1.5, 0.9, 0.5).set_meta("part", "windseed")
+		"quake":  # a ring of dust rolls out from the target; each town it reaches jolts
+			var at := ground(terrain, e.hex, 0.05)
+			_mark(at, Color("e0c49a"), RING, 0.3, 3.2, 1.0).set_meta("part", "quake")
+			for h in e.hexes:
+				var d := 0.12 * Hex.distance(e.hex, h)
+				_burst(ground(terrain, h, 0.15), Color("c9b79a"), 18, 0.9, Vector3.UP, 60.0, Vector2(0.4, 1.0), -2.0, 0.08, GLOW, d).set_meta("part", "grit")
+			if cam != null and not reduced:
+				shake(cam)
+		"squall":  # spray streams from where they meant to land to where they will
+			var a := ground(terrain, e.hexes[0] if not e.hexes.is_empty() else e.hex, 0.4)
+			var b := ground(terrain, e.hex, 0.4)
+			var p := _burst(a, Color("e0f0ff"), 30, 1.2, (b - a).normalized() if a != b else Vector3.UP, 15.0, Vector2(1.5, 2.5), 0.0, 0.05, DROP)
+			p.set_meta("part", "squall")
+			_mark(ground(terrain, e.hex, 0.06), Color("d8f1ff"), RING, 1.6, 0.3, 0.9, 0.6).set_meta("part", "gust")
+		"wellspring":  # water wells up, gold motes rise with it
+			var at := ground(terrain, e.hex, 0.1)
+			_burst(at, Color("d6eeff"), 28, 1.1, Vector3.UP, 20.0, Vector2(1.4, 2.2), -4.0, 0.05, DROP).set_meta("part", "spring")
+			_burst(at + Vector3(0, 0.2, 0), Color("ffd87a"), 18, 1.4, Vector3.UP, 30.0, Vector2(0.3, 0.8), 0.1, 0.08, GLOW, 0.2).set_meta("part", "gold")
 		"text":
 			_text(ground(terrain, e.hex, 0.9), e.hex, e.text, e.color)
 
