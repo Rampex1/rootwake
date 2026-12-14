@@ -16,11 +16,12 @@ const MOSS_START := ["overgrow", "thicket"]  # Rules.SPIRITS.moss.start (D2b)
 const SPIRIT_IDS := ["moss", "tide", "cairn"]  # D2a: Rules.SPIRITS keys, in order
 const SPIRIT_STARTS := {"moss": ["overgrow", "thicket"], "tide": ["flood", "undertow"], "cairn": ["tremor", "rockslide"]}  # D2b kits
 const TREMOR_OVERGROW := ["tremor", "overgrow"]  # fixtures that play Tremor and Overgrow get them explicitly (not a spirit's kit)
-## D4: every power, in Rules.POWERS order, with its cost and reach (D2b's 7, then Wisp, Dread, Regrow, Windseed).
+## D4: every power, in Rules.POWERS order, with its cost and reach (D2b's 7, then Wisp, Dread, Regrow, Windseed; D5: then Quake, Squall, Wellspring).
 const D4_POWERS := {"tremor": {"cost": 1, "reach": 2}, "overgrow": {"cost": 2, "reach": 2}, "mist": {"cost": 1, "reach": 2},
 	"flood": {"cost": 3, "reach": 2}, "thicket": {"cost": 1, "reach": 2}, "undertow": {"cost": 1, "reach": 4},
 	"rockslide": {"cost": 2, "reach": 2}, "wisp": {"cost": 1, "reach": 2}, "dread": {"cost": 2, "reach": 2},
-	"regrow": {"cost": 2, "reach": 2}, "windseed": {"cost": 2, "reach": 3}}
+	"regrow": {"cost": 2, "reach": 2}, "windseed": {"cost": 2, "reach": 3},
+	"quake": {"cost": 2, "reach": 2}, "squall": {"cost": 2, "reach": 4}, "wellspring": {"cost": 1, "reach": 2, "once": true}}
 const NEED_PICK := "choose a power to awaken"  # Rules.NEED_PICK
 
 
@@ -574,6 +575,7 @@ func _init() -> void:
 	_test_spirits()
 	_test_starters()
 	_test_d4()
+	_test_d5()
 
 	print("rules tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -1342,7 +1344,8 @@ func _g2_review() -> void:
 # --- G3: the spirit's side (growth, powers, resolve, end check, income) and the Game session ---
 
 const Game = preload("res://scripts/game.gd")
-const ALL_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed"]  # D4: the 11, in POWERS order
+const ALL_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed",
+	"quake", "squall", "wellspring"]  # D5: the 14, in POWERS order
 const PLAYTEST_CORE := ["tremor", "overgrow", "mist", "flood"]  # Game._playtest_ok's fixed core: each has a target in a playtest
 
 
@@ -1462,7 +1465,7 @@ func _g3_refused(g: Game, action: Dictionary, label: String) -> void:
 func _g3_consts() -> void:
 	check(Rules.GATHER_ENERGY == 3 and Rules.AWAKEN_ENERGY == 1 and Rules.RANGE == 2, "GATHER_ENERGY, AWAKEN_ENERGY, RANGE")
 	check(Rules.TREMOR_DAMAGE == 2 and Rules.FLOOD_DAMAGE == 2 and Rules.OVERGROW_DAMAGE == 1, "power damages")
-	check(Rules.POWERS == D4_POWERS, "D4: POWERS costs and reaches are the 11 of D4 (got %s)" % [Rules.POWERS])
+	check(Rules.POWERS == D4_POWERS, "D5: POWERS costs and reaches are the 14 of D5 (got %s)" % [Rules.POWERS])
 
 
 # 1. phases
@@ -4460,9 +4463,9 @@ func _thk(s: GameState) -> Dictionary:
 	return v if v is Dictionary else {}
 
 
-# kits: the 11 powers (D4), the new consts and field; each spirit starts with its kit; Awaken offers 3 of the 9 it doesn't own
+# kits: the 14 powers (D5), the new consts and field; each spirit starts with its kit; Awaken offers 3 of the 12 it doesn't own
 func _st_kits() -> void:
-	check(Rules.POWERS.keys() == ALL_POWERS, "D4: POWERS holds the 11 in order %s (got %s)" % [ALL_POWERS, Rules.POWERS.keys()])
+	check(Rules.POWERS.keys() == ALL_POWERS, "D5: POWERS holds the 14 in order %s (got %s)" % [ALL_POWERS, Rules.POWERS.keys()])
 	for id in D4_POWERS:
 		check(Rules.POWERS.get(id) == D4_POWERS[id], "D4: POWERS.%s is %s (got %s)" % [id, D4_POWERS[id], Rules.POWERS.get(id)])
 	check(_rc("THICKET_TURNS") == 1, "D2b: THICKET_TURNS 1 (got %s)" % [_rc("THICKET_TURNS")])
@@ -4479,7 +4482,7 @@ func _st_kits() -> void:
 		check(g.state.powers == SPIRIT_STARTS[id], "D2b: Game.start(7, %s) owns %s (got %s)" % [id, SPIRIT_STARTS[id], g.state.powers])
 		var pool: Array = Rules.POWERS.keys().filter(func(p): return not p in SPIRIT_STARTS[id])
 		pool.sort()
-		var unowned: int = ALL_POWERS.size() - SPIRIT_STARTS[id].size()  # D4: 9
+		var unowned: int = ALL_POWERS.size() - SPIRIT_STARTS[id].size()  # D5: 12
 		check(pool.size() == unowned, "D4: %s doesn't own %d of the powers (got %s)" % [id, unowned, pool])
 		var seen := {}
 		var bad := []
@@ -5313,3 +5316,430 @@ func _d4_saves() -> void:
 		check(h != null and h.state.digest() == g.state.digest(), "D4: a save after End turn with %s in the record loads with the same digest" % id)
 		if h != null:
 			check(h.call("to_save").get("record").any(func(a): return a.get("id") == id), "D4: the loaded game's record has the %s play" % id)
+
+
+# --- D5: Quake, Squall, Wellspring (research/plans/draft-d5.md, design §5.5) ---
+
+const D5_NEW := ["quake", "squall", "wellspring"]
+const D5_QUAKE_NO := "quake targets land"
+const D5_SQUALL_NO := "squall targets a landing"
+const D5_SQUALL_NOWHERE := "nowhere to blow it"
+const D5_WELL_NO := "wellspring draws from a rooted hex by a river"
+const D5_ONCE := "once a turn"
+const D5_OFF_MAP := Vector2i(1 << 20, 0)  # the HUD's probe target (hud.gd)
+var _d5_missing := {}  # name -> reported missing
+
+
+func _test_d5() -> void:
+	check(_rc("QUAKE_RANGE") == 2, "D5: QUAKE_RANGE 2 (got %s)" % [_rc("QUAKE_RANGE")])
+	check(_rc("QUAKE_DAMAGE") == 1, "D5: QUAKE_DAMAGE 1 (got %s)" % [_rc("QUAKE_DAMAGE")])
+	check(_rc("WELLSPRING_ENERGY") == 3, "D5: WELLSPRING_ENERGY 3 (got %s)" % [_rc("WELLSPRING_ENERGY")])
+	check(Rules.POWERS.size() == 14, "D5: POWERS has 14 ids (got %d)" % Rules.POWERS.size())
+	for id in SPIRIT_IDS:
+		var pool: Array = Rules.POWERS.keys().filter(func(p): return not p in SPIRIT_STARTS[id])
+		check(pool.size() == 12, "D5: %s's draft pool is 12 powers (got %d)" % [id, pool.size()])
+	_d5_quake_legal()
+	_d5_quake_effect()
+	_d5_quake_none()
+	_d5_quake_aftershock()
+	_d5_squall_legal()
+	_d5_squall_effect()
+	_d5_squall_ties()
+	_d5_squall_spacing()
+	_d5_squall_farthest()
+	_d5_squall_resolve()
+	_d5_wellspring_legal()
+	_d5_wellspring_effect()
+	_d5_wellspring_once()
+	_d5_reach_cost()
+	_d5_energy_invariant()
+	_d5_saves()
+
+
+## Rules.POWERS has id (one FAIL per missing id), so legal / cost never index a power that isn't there.
+func _d5_power(id: String) -> bool:
+	if Rules.POWERS.has(id):
+		return true
+	if not _d5_missing.has(id):
+		_d5_missing[id] = true
+		check(false, "D5: Rules.POWERS has %s (the rest of its tests need it)" % id)
+	return false
+
+
+## Rules.squall_to(s, c), reached by name so this file compiles without it ("missing" and one FAIL if it isn't there).
+func _d5_squall_to(s: GameState, c: Vector2i) -> Variant:
+	var R: Script = Rules
+	if not R.has_method("squall_to"):
+		if not _d5_missing.has("squall_to"):
+			_d5_missing["squall_to"] = true
+			check(false, "D5: Rules.squall_to(s, c) exists")
+		return "missing"
+	return R.call("squall_to", s, c)
+
+
+## Quake: _sp2_shock_map's row (meadows (-4, 0)..(10, 0), the only root (3, -1)); the target is (3, 0). Town 0 at (5, 0)
+## (2 from the target), town 1 at (2, 0) (1 away), town 2 at (6, 0) (3 away), town 3 at (1, 0) (2 away, has left). Ready.
+func _d5_quake_map(spirit := "moss") -> GameState:
+	var s := _sp2_shock_map(spirit, [Vector2i(5, 0), Vector2i(2, 0), Vector2i(6, 0), Vector2i(1, 0)], [5, 5, 5, 5])
+	Rules.leave(s, s.towns[3])
+	return s
+
+
+# Quake: any land hex in reach (bare land, a village, a root); an ocean hex is refused; out of reach
+func _d5_quake_legal() -> void:
+	if not _d5_power("quake"):
+		return
+	var s := _d5_quake_map()
+	var lands := {Vector2i(3, 0): "bare meadow", Vector2i(2, 0): "a town's village", Vector2i(3, -1): "the root"}
+	for c in lands:
+		var why := Rules.legal(s, _pw("quake", c))
+		check(why == "", "D5: Quake legal on %s %s (got '%s')" % [lands[c], c, why])
+	check(s.map.terrain.get(Vector2i(3, -2)) == Island.T.OCEAN, "D5: quake fixture: (3, -2), 1 from the root, is OCEAN")
+	var why := Rules.legal(s, _pw("quake", Vector2i(3, -2)))
+	check(why == D5_QUAKE_NO, "D5: Quake on an ocean hex in reach refused '%s' (got '%s')" % [D5_QUAKE_NO, why])
+	why = Rules.legal(s, _pw("quake", Vector2i(5, 0)))
+	check("out of range" in why and "within 2" in why, "D5: Quake on land 3 from the root refused out of range, within 2 (got '%s')" % why)
+
+
+# Quake: each live town whose home is within QUAKE_RANGE loses QUAKE_DAMAGE, in id order; 3 away and a town gone untouched
+func _d5_quake_effect() -> void:
+	if not _d5_power("quake"):
+		return
+	var s := _d5_quake_map()
+	var n0 := s.events.size()
+	Rules.apply(s, _pw("quake", Vector2i(3, 0)))
+	var ev: Array = s.events.slice(n0)
+	check(s.towns[0].resolve == 4 and s.towns[0].hit, "D5: Quake: town 0, 2 from the target, loses 1 resolve (%s)" % [s.towns[0]])
+	check(s.towns[1].resolve == 4 and s.towns[1].hit, "D5: Quake: town 1, 1 from the target, loses 1 resolve (%s)" % [s.towns[1]])
+	check(s.towns[2].resolve == 5 and not s.towns[2].hit, "D5: Quake: town 2, 3 from the target, is untouched (%s)" % [s.towns[2]])
+	check(not s.towns[3].alive and not ev.any(func(e): return "town 3" in e), "D5: Quake: town 3, gone, is untouched (events %s)" % [ev])
+	var i0 := ev.find("town 0 resolve 4")
+	var i1 := ev.find("town 1 resolve 4")
+	check(i0 != -1 and i1 != -1 and i0 < i1, "D5: Quake hits the towns in id order: town 0 then town 1 (events %s)" % [ev])
+	check(s.events.has("quake on (3, 0)"), "D5: Quake logs 'quake on (3, 0)' (events %s)" % [ev])
+	check(s.energy == 8 and s.used == ["quake"], "D5: Quake pays 2 and is marked used (energy %d, used %s)" % [s.energy, s.used])
+
+
+# Quake with no town in range: legal; changes nothing but energy and used (and the log)
+func _d5_quake_none() -> void:
+	if not _d5_power("quake"):
+		return
+	var s := _sp2_shock_map("moss", [Vector2i(10, 0)], [5])
+	var why := Rules.legal(s, _pw("quake", Vector2i(3, 0)))
+	check(why == "", "D5: Quake legal with no town in range (got '%s')" % why)
+	if why != "":
+		return
+	var before := _snap(s)
+	Rules.apply(s, _pw("quake", Vector2i(3, 0)))
+	var after := _snap(s)
+	for i in [6, 8, 15]:  # energy, used, events
+		before[i] = null
+		after[i] = null
+	check(after == before, "D5: a Quake with no town in range changes nothing but energy and used")
+	check(s.energy == 8 and s.used == ["quake"], "D5: ...and still pays 2 and is marked used (energy %d, used %s)" % [s.energy, s.used])
+	check(not s.events.any(func(e): return "resolve" in e), "D5: ...and logs no resolve change (events %s)" % [s.events])
+
+
+# Quake as Cairn: a town it breaks sets off Aftershock (town 1, 3 from the target and from the leaver); as Moss it doesn't
+func _d5_quake_aftershock() -> void:
+	if not _d5_power("quake"):
+		return
+	for spirit in ["cairn", "moss"]:
+		var s := _sp2_shock_map(spirit, [Vector2i(3, 0), Vector2i(6, 0)], [1, 5])
+		Rules.apply(s, _pw("quake", Vector2i(3, 0)))
+		check(not s.towns[0].alive, "D5: Quake (%s): town 0 at 1 resolve leaves (%s)" % [spirit, s.towns[0]])
+		if spirit == "cairn":
+			check(_count(s.events, "aftershock hits town 1") == 1, "D5: a Cairn Quake that breaks a town sets off 'aftershock hits town 1' (events %s)" % [s.events])
+			check(s.towns[1].resolve == 3, "D5: the Aftershock costs town 1 2 resolve (%s)" % [s.towns[1]])
+		else:
+			check(not s.events.any(func(e): return "aftershock" in e), "D5: a Moss Quake sets off no aftershock (events %s)" % [s.events])
+			check(s.towns[1].resolve == 5 and not s.towns[1].hit, "D5: under Moss town 1, 3 from the target, is untouched (%s)" % [s.towns[1]])
+
+
+## A row of meadows (lo, 0)..(hi, 0) (each one coastal), (0, 0) FOREST the only root, plus `extra` rows; a landing on each of
+## `landings`. Ready.
+func _d5_row(lo: int, hi: int, landings: Array, extra := {}) -> GameState:
+	var rows := extra.duplicate()
+	for q in range(lo, hi + 1):
+		rows[Vector2i(q, 0)] = MEADOW
+	rows[Vector2i.ZERO] = FOREST
+	var s := _tiny(rows)
+	s.roots[Vector2i.ZERO] = true
+	for c in landings:
+		s.landings.append({"hex": c})
+	_g3_ready(s)
+	return s
+
+
+# Squall: a pending landing's hex; anything else (bare land, the sea, a root) refused; out of reach past 4
+func _d5_squall_legal() -> void:
+	if not _d5_power("squall"):
+		return
+	var s := _d5_row(0, 8, [Vector2i(2, 0)])
+	var why := Rules.legal(s, _pw("squall", Vector2i(2, 0)))
+	check(why == "", "D5: Squall legal on a pending landing (got '%s')" % why)
+	var bad := {Vector2i(3, 0): "bare meadow", Vector2i(1, -1): "the sea", Vector2i(0, 0): "the root"}
+	for c in bad:
+		why = Rules.legal(s, _pw("squall", c))
+		check(why == D5_SQUALL_NO, "D5: Squall on %s %s refused '%s' (got '%s')" % [bad[c], c, D5_SQUALL_NO, why])
+	var far := _d5_row(0, 8, [Vector2i(5, 0)])
+	why = Rules.legal(far, _pw("squall", Vector2i(5, 0)))
+	check("out of range" in why and "within 4" in why, "D5: Squall on a landing 5 from the root refused out of range, within 4 (got '%s')" % why)
+
+
+# Squall: squall_to is the legal landing hex farthest from the roots (not forest past it); the landing moves there and lands there
+func _d5_squall_effect() -> void:
+	var s := _d5_row(0, 8, [Vector2i(2, 0)], {Vector2i(9, 0): FOREST})  # (9, 0): farther, but no landing hex
+	var to: Variant = _d5_squall_to(s, Vector2i(2, 0))
+	if to is String:
+		return
+	check(to == Vector2i(8, 0), "D5: squall_to on (2, 0) is (8, 0), the legal landing hex farthest from the root (got %s)" % [to])
+	if not _d5_power("squall"):
+		return
+	Rules.apply(s, _pw("squall", Vector2i(2, 0)))
+	check(s.landings == [{"hex": Vector2i(8, 0)}], "D5: Squall moves the landing to (8, 0) (landings %s)" % [s.landings])
+	check(s.energy == 8 and s.used == ["squall"], "D5: Squall pays 2 and is marked used (energy %d, used %s)" % [s.energy, s.used])
+	Rules.resolve_settlers(s)
+	check(s.towns.size() == 1 and s.towns[0].home == Vector2i(8, 0), "D5: the blown landing lands at (8, 0) (towns %s)" % [s.towns])
+
+
+# Squall ties: the lowest Vector2i (by q, then by r)
+func _d5_squall_ties() -> void:
+	var s := _d5_row(-3, 3, [Vector2i(1, 0)])
+	var to: Variant = _d5_squall_to(s, Vector2i(1, 0))
+	if to is String:
+		return
+	check(to == Vector2i(-3, 0), "D5: squall_to with (-3, 0) and (3, 0) both 3 from the root is (-3, 0), the lowest (got %s)" % [to])
+	var col := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW, Vector2i(3, 0): MEADOW,
+		Vector2i(3, -1): MEADOW, Vector2i(3, -2): MEADOW, Vector2i(3, -3): MEADOW})
+	col.roots[Vector2i.ZERO] = true
+	col.landings.append({"hex": Vector2i(1, 0)})
+	_g3_ready(col)
+	to = _d5_squall_to(col, Vector2i(1, 0))
+	check(to == Vector2i(3, -3), "D5: squall_to with (3, 0), (3, -1), (3, -2), (3, -3) all 3 from the root is (3, -3), the lowest r (got %s)" % [to])
+
+
+# Squall spacing: with another landing pending, the destination is at least LANDING_SPACING from it (and never its hex)
+func _d5_squall_spacing() -> void:
+	var s := _d5_row(0, 8, [Vector2i(2, 0), Vector2i(7, 0)])
+	var to: Variant = _d5_squall_to(s, Vector2i(2, 0))
+	if to is String:
+		return
+	check(to == Vector2i(4, 0), "D5: squall_to on (2, 0) with a landing pending at (7, 0) is (4, 0), the farthest 3 or more from it (got %s)" % [to])
+	if not _d5_power("squall"):
+		return
+	Rules.apply(s, _pw("squall", Vector2i(2, 0)))
+	var hexes: Array = s.landings.map(func(l): return l.hex)
+	hexes.sort()
+	check(hexes == [Vector2i(4, 0), Vector2i(7, 0)], "D5: Squall moves the landing to (4, 0); the other stays at (7, 0) (landings %s)" % [s.landings])
+
+
+# Squall refused "nowhere to blow it": no other landing hex; the best no farther (equal or nearer) than the landing's own
+func _d5_squall_farthest() -> void:
+	var none := _tiny({Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): FOREST})
+	none.roots[Vector2i.ZERO] = true
+	none.landings.append({"hex": Vector2i(1, 0)})
+	_g3_ready(none)
+	var to: Variant = _d5_squall_to(none, Vector2i(1, 0))
+	if not to is String:
+		check(to == null, "D5: squall_to with no other landing hex is null (got %s)" % [to])
+	if not _d5_power("squall"):
+		return
+	var why := Rules.legal(none, _pw("squall", Vector2i(1, 0)))
+	check(why == D5_SQUALL_NOWHERE, "D5: Squall with no other landing hex refused '%s' (got '%s')" % [D5_SQUALL_NOWHERE, why])
+	var end := _d5_row(0, 4, [Vector2i(4, 0)])
+	why = Rules.legal(end, _pw("squall", Vector2i(4, 0)))
+	check(why == D5_SQUALL_NOWHERE, "D5: Squall on the landing hex already farthest from the roots refused '%s' (got '%s')" % [D5_SQUALL_NOWHERE, why])
+	var tie := _d5_row(-3, 3, [Vector2i(3, 0)])
+	why = Rules.legal(tie, _pw("squall", Vector2i(3, 0)))
+	check(why == D5_SQUALL_NOWHERE, "D5: Squall on (3, 0) when the best, (-3, 0), is just as far refused '%s' (got '%s')" % [D5_SQUALL_NOWHERE, why])
+
+
+# Squall on a shaken landing (Undertow): the resolve key travels with it, and the town lands shaken
+func _d5_squall_resolve() -> void:
+	if not _d5_power("squall"):
+		return
+	var s := _d5_row(0, 8, [])
+	s.landings.append({"hex": Vector2i(2, 0), "resolve": 3})
+	var why := Rules.legal(s, _pw("squall", Vector2i(2, 0)))
+	check(why == "", "D5: Squall legal on a shaken landing (got '%s')" % why)
+	if why != "":
+		return
+	Rules.apply(s, _pw("squall", Vector2i(2, 0)))
+	check(s.landings == [{"hex": Vector2i(8, 0), "resolve": 3}], "D5: Squall keeps the landing's resolve 3 (landings %s)" % [s.landings])
+	Rules.resolve_settlers(s)
+	check(s.towns.size() == 1 and s.towns[0].home == Vector2i(8, 0) and s.towns[0].resolve == 3,
+		"D5: the blown shaken landing lands at (8, 0) with 3 resolve (towns %s)" % [s.towns])
+
+
+## Wellspring: (0, 0) FOREST and (1, 0) MEADOW rooted, (2, 0) MEADOW not; rivers on (0, 0)'s edge with (0, -1) (the sea) and on
+## (2, 0)'s edge with (2, -1); none on (1, 0); town 0 at (7, 0) (meadows (6, 0)..(8, 0)), so the game goes on. Ready.
+func _d5_well_map() -> GameState:
+	var rows := {Vector2i(0, 0): FOREST, Vector2i(1, 0): MEADOW, Vector2i(2, 0): MEADOW}
+	for q in [6, 7, 8]:
+		rows[Vector2i(q, 0)] = MEADOW
+	var s := _tiny(rows)
+	s.roots[Vector2i(0, 0)] = true
+	s.roots[Vector2i(1, 0)] = true
+	for pair in [[Vector2i(0, 0), Vector2i(0, -1)], [Vector2i(2, 0), Vector2i(2, -1)]]:
+		s.map.rivers.edges[Hex.edge_between(pair[0], pair[1])] = 0
+	Rules.new_town(s, Vector2i(7, 0))
+	_g3_ready(s)
+	return s
+
+
+func _d5_wellspring_legal() -> void:
+	var s := _d5_well_map()
+	check(s.map.rivers.touches(Vector2i(0, 0)) and s.map.rivers.touches(Vector2i(2, 0)) and not s.map.rivers.touches(Vector2i(1, 0)),
+		"D5: wellspring fixture: rivers touch (0, 0) and (2, 0), not (1, 0)")
+	if not _d5_power("wellspring"):
+		return
+	var why := Rules.legal(s, _pw("wellspring", Vector2i(0, 0)))
+	check(why == "", "D5: Wellspring legal on a rooted hex a river touches (got '%s')" % why)
+	var bad := {Vector2i(1, 0): "a rooted hex no river touches", Vector2i(2, 0): "an unrooted hex by a river", Vector2i(0, -1): "the sea by a river"}
+	for c in bad:
+		why = Rules.legal(s, _pw("wellspring", c))
+		check(why == D5_WELL_NO, "D5: Wellspring on %s %s refused '%s' (got '%s')" % [bad[c], c, D5_WELL_NO, why])
+
+
+# Wellspring: +WELLSPRING_ENERGY net of its cost (10 -> 12); nothing else on the map
+func _d5_wellspring_effect() -> void:
+	if not _d5_power("wellspring"):
+		return
+	var s := _d5_well_map()
+	var roots := s.roots.duplicate()
+	Rules.apply(s, _pw("wellspring", Vector2i(0, 0)))
+	check(s.energy == 12, "D5: Wellspring gives 3 energy for its cost of 1: 10 -> 12 (got %d)" % s.energy)
+	check(s.used == ["wellspring"], "D5: Wellspring is marked used (used %s)" % [s.used])
+	check(s.roots == roots and s.towns[0].resolve == Rules.MAX_RESOLVE and not s.towns[0].hit, "D5: Wellspring changes no root or town")
+
+
+# Wellspring once a turn: a second use is refused "once a turn", even with the HUD's off-map probe target; it works again next turn
+func _d5_wellspring_once() -> void:
+	if not _d5_power("wellspring"):
+		return
+	var g: Game = _g3_game(_d5_well_map())
+	check(g.act(_pw("wellspring", Vector2i(0, 0))), "D5: wellspring fixture: Wellspring plays in a Game (%s)" % g.refusal)
+	var why := Rules.legal(g.state, _pw("wellspring", Vector2i(0, 0)))
+	check(why == D5_ONCE, "D5: a second Wellspring this turn refused '%s' (got '%s')" % [D5_ONCE, why])
+	why = Rules.legal(g.state, _pw("wellspring", D5_OFF_MAP))
+	check(why == D5_ONCE, "D5: a second Wellspring with the off-map probe target refused '%s', before NEED_TARGET (got '%s')" % [D5_ONCE, why])
+	why = Rules.legal(g.state, {"type": "power", "id": "wellspring"})
+	check(why == D5_ONCE, "D5: a second Wellspring with no target refused '%s' (got '%s')" % [D5_ONCE, why])
+	check(not g.act(_pw("wellspring", Vector2i(0, 0))) and g.refusal == D5_ONCE, "D5: the Game refuses the second Wellspring '%s' (got '%s')" % [D5_ONCE, g.refusal])
+	check(g.end_turn(), "D5: wellspring fixture: End turn")
+	check(g.state.phase == GameState.Phase.GROWTH and g.act(_gather()), "D5: wellspring fixture: next turn, Gather (%s)" % g.refusal)
+	var e: int = g.state.energy
+	check(g.act(_pw("wellspring", Vector2i(0, 0))), "D5: Wellspring plays again the next turn (%s)" % g.refusal)
+	check(g.state.energy == e + 2, "D5: ...for +2 net again (%d -> %d)" % [e, g.state.energy])
+
+
+# reach and cost: each new power refuses one hex past its own reach; a reuse costs REUSE_COST more (Wellspring: refused once a turn);
+# Tide's River reach carries Quake to a river hex 4 away
+func _d5_reach_cost() -> void:
+	for id in D5_NEW:
+		if not _d5_power(id):
+			continue
+		var s := _dr_reach_map()
+		var reach: int = D4_POWERS[id].reach
+		var why := Rules.legal(s, _pw(id, Vector2i(reach + 1, 0)))
+		check("out of range" in why and ("within %d" % reach) in why, "D5: %s one hex past its reach %d refused out of range (got '%s')" % [id, reach, why])
+		check(not "out of range" in Rules.legal(s, _pw(id, Vector2i(reach, 0))), "D5: %s at its reach %d isn't out of range" % [id, reach])
+		check(Rules.cost(s, id) == D4_POWERS[id].cost, "D5: %s costs %d (got %d)" % [id, D4_POWERS[id].cost, Rules.cost(s, id)])
+		s.used.append(id)
+		if id == "wellspring":
+			why = Rules.legal(s, _pw(id, Vector2i(0, 0)))
+			check(why == D5_ONCE, "D5: wellspring used once this turn refused '%s' (got '%s')" % [D5_ONCE, why])
+			continue
+		check(Rules.cost(s, id) == D4_POWERS[id].cost + Rules.REUSE_COST, "D5: %s used once this turn costs %d (got %d)" % [id, D4_POWERS[id].cost + Rules.REUSE_COST, Rules.cost(s, id)])
+		s.energy = D4_POWERS[id].cost
+		why = Rules.legal(s, _pw(id, Vector2i(1, 0)))
+		check(why == "not enough energy", "D5: %s reused with only its base cost in energy refused 'not enough energy' (got '%s')" % [id, why])
+	if _d5_power("quake"):
+		var t := _sp2_river_map("tide")
+		var why := Rules.legal(t, _pw("quake", Vector2i(4, 0)))
+		check(why == "", "D5: Tide's River reach: Quake on a river hex 4 from the root is legal (got '%s')" % why)
+		why = Rules.legal(t, _pw("quake", Vector2i(5, 0)))
+		check("within 4" in why, "D5: Tide's River reach: Quake on a river hex 5 away refused 'within 4' (got '%s')" % why)
+		why = Rules.legal(_sp2_river_map("moss"), _pw("quake", Vector2i(2, 1)))
+		check("within 2" in why, "D5: Moss: Quake on a river hex 3 away refused 'within 2' (got '%s')" % why)
+
+
+# invariant (design §5.5): no power that gives energy nets energy on a second use in a turn (refused, or it costs more than it gives)
+func _d5_energy_invariant() -> void:
+	var states: Array = []
+	if Rules.POWERS.has("wellspring"):
+		states.append(_d5_well_map())
+	for sd in 6:
+		var g := Game.new()
+		g.call("start_playtest", sd)
+		if g.act(_gather()):
+			states.append(g.state)
+	var gains := {}
+	for id in Rules.POWERS:
+		for s0 in states:
+			if not id in s0.powers:
+				continue
+			var ts := Rules.targets(s0, {"type": "power", "id": id})
+			if ts.is_empty():
+				continue
+			var s1: GameState = s0.clone()
+			var paid := Rules.cost(s1, id)
+			var e0: int = s1.energy
+			Rules.apply(s1, _pw(id, ts[0]))
+			var gain: int = s1.energy - e0 + paid
+			gains[id] = gain
+			if gain > 0:
+				for c in Rules.targets(s1, {"type": "power", "id": id}):
+					var s2: GameState = s1.clone()
+					Rules.apply(s2, _pw(id, c))
+					check(s2.energy < s1.energy, "D5 invariant: %s gives %d energy, but a second use this turn on %s nets %+d" % [id, gain, c, s2.energy - s1.energy])
+			break
+	if Rules.POWERS.has("wellspring"):
+		check(gains.get("wellspring") == 3, "D5 invariant fixture: Wellspring gives 3 energy (got %s)" % [gains.get("wellspring")])
+
+
+# saves: a game with each new power Awakened (when offered) and played round-trips mid-turn and after End turn
+# (Wellspring wants a rooted hex by a river: once it's owned, Spread onto river land when there's none)
+func _d5_saves() -> void:
+	if not _has_spirits():
+		return
+	var S := _sv_script()
+	for id in D5_NEW:
+		if not _d5_power(id):
+			continue
+		var g: Game = null
+		for spirit in ["tide", "cairn", "moss"]:
+			for sd in 40:
+				var x := Game.new()
+				x.start(sd, spirit)
+				for turn in Rules.LAST_TURN:
+					if x.state.phase == GameState.Phase.OVER:
+						break
+					var grow := _awaken(id) if not id in x.state.powers and id in _offer(x.state) else _gather()
+					if id == "wellspring" and id in x.state.powers and not x.state.roots.keys().any(func(r): return x.state.map.rivers.touches(r)):
+						var by_river := Rules.targets(x.state, {"type": "growth", "option": "spread"}).filter(func(c): return x.state.map.rivers.touches(c))
+						if not by_river.is_empty():
+							grow = _spread(by_river[0])
+					if not x.act(grow):
+						break
+					if id in x.state.powers:
+						var ts := Rules.targets(x.state, {"type": "power", "id": id})
+						if not ts.is_empty() and x.act(_pw(id, ts[0])):
+							g = x
+							break
+					x.end_turn()
+				if g != null:
+					break
+			if g != null:
+				break
+		check(g != null, "D5: save fixture: a game (Tide, Cairn, Moss; seeds 0-39) where %s is Awakened and played" % id)
+		if g == null:
+			continue
+		var h: Variant = _sv_load(S.call("decode", S.call("encode", g.call("to_save"))))
+		check(h != null and h.state.digest() == g.state.digest(), "D5: a %s save with %s played this turn loads with the same digest" % [g.state.spirit, id])
+		check(g.end_turn(), "D5: save fixture: End turn (%s)" % id)
+		h = _sv_load(S.call("decode", S.call("encode", g.call("to_save"))))
+		check(h != null and h.state.digest() == g.state.digest(), "D5: a save after End turn with %s in the record loads with the same digest" % id)
+		if h != null:
+			check(h.call("to_save").get("record").any(func(a): return a.get("id") == id), "D5: the loaded game's record has the %s play" % id)

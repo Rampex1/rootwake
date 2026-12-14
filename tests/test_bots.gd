@@ -56,14 +56,11 @@ func _init() -> void:
 	var stats := {}
 	for bot in BOTS:
 		stats[bot] = _run_bot(bot, reasons)
-	if spirit == "moss":
-		check(stats.random.wins * 100 < 5 * seeds, "random wins < 5%% (%d of %d)" % [stats.random.wins, seeds])
-		check(stats.greedy.wins * 100 >= 20 * seeds and stats.greedy.wins * 100 <= 80 * seeds,
-			"greedy wins 20-80%% (%d of %d)" % [stats.greedy.wins, seeds])
-		check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "greedy median winning turn >= 10 (%s)" % stats.greedy.win_turn)
-	else:  # loose bounds until the other spirits are tuned
-		check(stats.random.wins * 100 < 10 * seeds, "%s: random wins < 10%% (%d of %d)" % [spirit, stats.random.wins, seeds])
-		check(stats.greedy.wins >= 1, "%s: greedy wins at least once (%d of %d)" % [spirit, stats.greedy.wins, seeds])
+	# D5: the balance gates hold for every spirit (design §5.8)
+	check(stats.random.wins * 100 < 5 * seeds, "%s: random wins < 5%% (%d of %d)" % [spirit, stats.random.wins, seeds])
+	check(stats.greedy.wins * 100 >= 20 * seeds and stats.greedy.wins * 100 <= 80 * seeds,
+		"%s: greedy wins 20-80%% (%d of %d)" % [spirit, stats.greedy.wins, seeds])
+	check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "%s: greedy median winning turn >= 10 (%s)" % [spirit, stats.greedy.win_turn])
 	for i in BOTS.size():
 		check(_ms[i] < 2.0, "%s: end_turn + preview < 2 ms (%.3f)" % [BOTS[i], _ms[i]])
 	_check_actions_complete()
