@@ -17,6 +17,7 @@ const SEEDS := 100  # the full run (the gate)
 const TURN_CAP := 50
 const BOTS := ["idle", "random", "greedy"]
 const REPLAY_SEEDS := 20  # seeds 0-19 are played twice (determinism); every seed plays once
+const DELAYED := ["mist", "thicket", "undertow"]  # powers that act only in the settlers' turn (D4/D5: add Lure, Squall)
 const SPREAD_LOOKAHEAD := 3  # greedy looks ahead on Spread's best this many targets (by the one-step score)
 
 var fails := 0
@@ -254,19 +255,25 @@ static func _greedy_growth(s: GameState) -> Variant:
 
 
 ## Greedy's powers on s (changed in place) until ending the turn scores best; returns the actions
-## played, in order. Ending the turn scores the preview; an action scores the state it leaves, or its
-## preview when that equals the current score (no visible effect yet, e.g. Mist).
+## played, in order. Ending the turn scores the preview; an action scores the state it leaves, or, for a
+## DELAYED power with no visible effect yet (e.g. Mist), its preview; any other action with no visible
+## effect does nothing and is skipped.
 static func _greedy_powers(s: GameState) -> Array:
 	var played := []
 	while s.phase == GameState.Phase.POWERS:
 		var now := score(s)
+		var takes := _takes(s)
 		var best: Variant = null
 		var best_score := score(_preview(s))
 		for a in actions(s):
+			if a.get("id") == "thicket" and not takes.has(a.target):
+				continue  # brambles where no town can reach change nothing this settlers' turn
 			var c := s.clone()
 			Rules.apply(c, a)
 			var sc := score(c)
 			if sc + 0.5 * (s.energy - c.energy) == now:  # nothing visible but the energy spent
+				if not a.get("id") in DELAYED:
+					continue  # e.g. a Flood with no farm around: it does nothing at all
 				sc = score(_preview(c))
 			if sc > best_score:
 				best = a
@@ -276,6 +283,19 @@ static func _greedy_powers(s: GameState) -> Array:
 		Rules.apply(s, best)
 		played.append(best)
 	return played
+
+
+## The hexes a live town could clear or farm next (Rules.candidates): the only places greedy tries a
+## Thicket (each try costs a settlers'-turn preview). ponytail: ignores landings a thicket could
+## turn away; add the legal landing hexes if greedy should learn that.
+static func _takes(s: GameState) -> Dictionary:
+	var out := {}
+	for t in s.towns:
+		if t.alive:
+			for kind in [Rules.FARM, Rules.CLEAR]:
+				for c in Rules.candidates(s, t, kind):
+					out[c] = true
+	return out
 
 
 ## Rules.offer(s), reached by name so this file compiles before it exists ([] if missing).
