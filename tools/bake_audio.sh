@@ -64,6 +64,8 @@ bake rumble_1 "$RPG/stones_03.ogg"               -4 "$LOW"
 bake rumble_2 "$BFH/bfh1_rock_breaking_01.ogg"   -4 "$LOW"
 bake rumble_3 "$BFH/bfh1_rock_falling_01.ogg"    -4 "$LOW"
 # Cairn's Aftershock: the rock break, lower still, a beat late (the shock travelling), with an echo
+# Rockslide: the rock fall, lower, with a long echo down the slope
+bake rockslide_1 "$BFH/bfh1_rock_falling_01.ogg" -4 "asetrate=44100*0.65,aresample=44100,aecho=0.8:0.6:180|340:0.4|0.25"
 bake aftershock_1 "$BFH/bfh1_rock_breaking_01.ogg" -6 "adelay=350,asetrate=44100*0.64,aresample=44100,aecho=0.8:0.5:220:0.35"
 bake leaves_1 "$RPG/book_03.ogg" -8
 bake leaves_2 "$RPG/book_04.ogg" -8
@@ -86,7 +88,11 @@ bake chop_3  "$RPG/wood_03.ogg" -12
 bake crack_1 "$BFH/bfh1_wood_breaking_01.ogg" -10
 bake crack_2 "$BFH/bfh1_wood_breaking_03.ogg" -10
 bake crack_3 "$BFH/bfh1_wood_breaking_04.ogg" -10
+# Thicket: branches snapping into thorns, a little lower, a short double echo
+bake thicket_1 "$BFH/bfh1_wood_breaking_03.ogg" -8 "asetrate=44100*0.9,aresample=44100,aecho=0.6:0.4:60|130:0.35|0.25,apad=pad_dur=0.2"
 bake waves_1 "$WAT/loop_water_01.ogg" -10 "atrim=0:2.2,afade=t=in:d=0.3,afade=t=out:st=1.4:d=0.8"
+# Undertow: the same water, much lower, swelling in and drawing away
+bake undertow_1 "$WAT/loop_water_01.ogg" -6 "atrim=0:2.2,afade=t=in:d=0.3,afade=t=out:st=1.4:d=0.8,asetrate=44100*0.7,aresample=44100,afade=t=in:d=0.9,afade=t=out:st=2.2:d=0.9"
 # game over
 bake win_1  "$SFX/bell_03.ogg" -6
 bake lose_1 "$SFX/gong_01.ogg" -6 "$LOW,$FADE"

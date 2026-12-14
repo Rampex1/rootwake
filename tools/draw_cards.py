@@ -402,6 +402,99 @@ SCENES["flood"] = (
     + finish())
 
 
+# Thicket: a dusk forest edge; thorny brambles rise across the settlers' track as the spirit lifts its arms.
+def _thorns(d, n, seed):
+    rr = random.Random(seed)
+    out = ""
+    pts = []
+    # sample points along the path's control points (rough: use the numbers in d)
+    nums = [float(v) for v in d.replace("M", " ").replace("C", " ").split()]
+    xy = list(zip(nums[0::2], nums[1::2]))
+    for i in range(n):
+        a, b = xy[i % (len(xy) - 1)], xy[i % (len(xy) - 1) + 1]
+        t = rr.uniform(0.1, 0.9)
+        x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+        ang = rr.uniform(0, 6.28)
+        px, py = -math.sin(ang) * 1.8, math.cos(ang) * 1.8
+        out += f'<path d="M{x+px:.1f} {y+py:.1f} L{x+6*math.cos(ang):.1f} {y+6*math.sin(ang):.1f} L{x-px:.1f} {y-py:.1f}Z" fill="#20160f"/><path d="M{x:.1f} {y:.1f} L{x+5*math.cos(ang):.1f} {y+5*math.sin(ang):.1f}" stroke="#c8a890" stroke-width="0.5" opacity="0.6"/>'
+    return out
+
+
+BRAMBLES = ["M100 214 C104 186 128 178 122 156 C118 140 132 128 146 134", "M140 214 C150 190 136 170 156 152 C170 140 184 146 188 132",
+            "M180 214 C172 190 196 176 190 158 C186 144 200 132 214 136", "M214 214 C226 192 212 172 232 160 C244 152 256 156 262 146",
+            "M120 214 C140 200 170 196 196 204 C220 210 246 200 270 204", "M96 196 C120 180 150 182 176 176 C204 170 236 178 270 170",
+            "M156 214 C160 196 176 186 170 170 C166 158 176 148 190 150", "M246 214 C240 196 254 184 250 168"]
+SCENES["thicket"] = (
+    sky([(0, "#1d2340"), (0.5, "#4e4a6e"), (0.85, "#b8806e"), (1, "#d89a74")])
+    + clouds("#33304e", "#f0b8a0", 81, h=96, lit_op=0.6)
+    + orb(216, 64, 11, "#ffe0c0", halo=54, halo_op=0.8)
+    + '<g filter="url(#blur1)"><path fill="#3e4a52" d="M-5 120 C40 106 90 108 140 114 C190 106 230 104 270 110 V150 H-5Z"/>'
+    + pines(range(0, 270, 8), 118, 0.6, "#2a3640") + '</g>'
+    + '<path fill="#45603a" filter="url(#grassTex)" d="M-5 132 C60 124 160 126 270 132 V215 H-5Z"/>'
+    + '<path fill="#9a7a52" filter="url(#soilTex)" d="M150 132 C170 140 196 160 206 215 L262 215 C236 168 196 142 166 130Z"/>'
+    + '<g filter="url(#paint)"><path d="M196 140 L238 136 L240 152 L198 156Z" fill="#7a5a3a"/><path d="M196 140 L238 136 L232 126 L204 128Z" fill="#d8ccb0"/>'
+    + '<circle cx="204" cy="156" r="6" fill="none" stroke="#3a2a1f" stroke-width="2"/><circle cx="234" cy="152" r="6" fill="none" stroke="#3a2a1f" stroke-width="2"/></g>'
+    + spirit(56, 180, 0.9, "raise", "bloom", light="right", rim="#ffd8e0", rune_col="#f6a8c8")
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<path d="{d}" stroke="#0e0906" stroke-width="8"/><path d="{d}" stroke="#3a2620" stroke-width="5"/><path d="{d}" stroke="#8a6250" stroke-width="1.1" opacity="0.7"/>' + _thorns(d, 14, i)
+              for i, d in enumerate(BRAMBLES))
+    + '</g>'
+    + "".join(f'<g transform="translate({x} {y}) rotate({r})"><path d="M0 0 C3 -4 8 -4 11 0 C8 4 3 4 0 0Z" fill="#3f6a2e"/></g>' for x, y, r in
+              [(124, 160, -30), (152, 150, 200), (190, 140, -20), (232, 162, 30), (180, 196, 160), (246, 176, -40), (110, 186, 10)])
+    + "".join(f'<circle cx="{x}" cy="{y}" r="2.2" fill="#5a1838"/><circle cx="{x-0.6}" cy="{y-0.6}" r="0.7" fill="#d88aa8"/>' for x, y in [(146, 136), (214, 138), (262, 148), (188, 134), (160, 178)])
+    + "".join(f'<g><circle cx="{x}" cy="{y}" r="4" fill="#f6c8dc" opacity="0.35" filter="url(#glow)"/>' + "".join(f'<circle cx="{x+2.2*math.cos(k*1.2566):.1f}" cy="{y+2.2*math.sin(k*1.2566):.1f}" r="1.5" fill="#fff4f8"/>' for k in range(5)) + '</g>'
+              for x, y in [(122, 156), (156, 152), (196, 204), (232, 160)])
+    + '<g fill="none" stroke="#f6c8dc" stroke-width="1.2" opacity="0.7" filter="url(#glow)"><path d="M14 22 C30 40 60 70 100 120"/><path d="M98 20 C104 50 110 90 120 130"/></g>'
+    + finish())
+
+# Undertow: a dark shore; a landing boat is dragged back by a current the spirit pulls from the sea.
+SCENES["undertow"] = (
+    sky([(0, "#081428"), (0.5, "#1c3a5a"), (0.85, "#4e7090"), (1, "#7a92a8")])
+    + clouds("#0e1c30", "#8ab0d0", 91, h=110)
+    + orb(60, 46, 10, "#eef6ff", halo=56, halo_op=0.8)
+    + '<linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a7898"/><stop offset="0.3" stop-color="#1f4a6e"/><stop offset="1" stop-color="#081c30"/></linearGradient>'
+    + '<path fill="url(#sea)" d="M-5 118 C60 114 180 116 270 112 V215 H-5Z"/>'
+    + '<rect y="116" width="264" height="100" fill="#fff" filter="url(#ripple)" opacity="0.35"/>'
+    + '<g fill="none" stroke-linecap="round" filter="url(#wobble)">'
+    + "".join(f'<path d="{d}" stroke="#062038" stroke-width="{w}" opacity="0.7"/><path d="{d}" stroke="#3f86c0" stroke-width="{w*0.4:.1f}" opacity="0.8"/><path d="{d}" stroke="#d8f1ff" stroke-width="0.8" stroke-dasharray="10 6 22 5" opacity="0.8"/>'
+              for d, w in [("M90 168 C120 150 170 150 200 140 C220 132 230 124 214 118 C196 112 184 128 196 134", 7),
+                           ("M100 184 C140 172 190 170 228 156 C250 146 252 130 236 126", 6), ("M84 156 C110 140 150 132 186 130", 4)])
+    + '</g>'
+    + '<g transform="translate(206 128) rotate(-14)" filter="url(#paint)"><path d="M-22 0 L22 0 L16 8 L-16 8Z" fill="#5a3a22"/><path d="M-1 0 L-1 -30" stroke="#3a2a1f" stroke-width="1.6"/>'
+    + '<path d="M0 -29 L18 -6 L0 -4Z" fill="#d8ccb0"/><path d="M-2 -26 L-16 -6 L-2 -5Z" fill="#b8ac90"/><circle cx="-8" cy="-2" r="2.2" fill="#2a1a12"/><circle cx="6" cy="-2" r="2.2" fill="#2a1a12"/></g>'
+    + '<g filter="url(#foam)" fill="none" stroke="#e8f6ff" stroke-linecap="round" stroke-width="1.6"><path d="M184 138 C196 132 214 132 228 136"/><path d="M190 142 C200 140 212 140 222 142" opacity="0.6"/></g>'
+    + '<path fill="#c8b48a" filter="url(#soilTex)" d="M-5 170 C30 160 70 164 100 176 C120 186 130 200 140 215 H-5Z"/>'
+    + '<g filter="url(#foam)" fill="none" stroke="#e8f6ff" stroke-width="2" opacity="0.8"><path d="M96 174 C110 182 124 196 134 212"/></g>'
+    + spirit(52, 192, 0.86, "reach", "water", light="left", rim="#d8eeff", rune_col="#6fd0ff")
+    + '<path d="M130 103 C150 118 170 130 196 134" fill="none" stroke="#9fdcff" stroke-width="1.2" opacity="0.7" filter="url(#glow)"/>'
+    + motes([(150, 150, 1.5), (176, 160, 1.3), (210, 150, 1.6), (130, 170, 1.4)], "#9fdcff", "#f4fcff")
+    + rain(60)
+    + finish())
+
+# Rockslide: the spirit touches the hillside and boulders crash down onto a farm below.
+SCENES["rockslide"] = (
+    sky([(0, "#1e1c36"), (0.45, "#56405e"), (0.8, "#c07858"), (1, "#e6a068")])
+    + clouds("#3a2a44", "#ffb890", 101, h=90, lit_op=0.6)
+    + orb(222, 46, 11, "#ffd8b0", halo=56, halo_op=0.8)
+    + '<g filter="url(#blur1)"><path fill="#6a5468" d="M-5 110 L30 84 L60 96 L100 70 L140 100 L180 88 L220 104 L270 92 V150 H-5Z"/></g>'
+    + '<path fill="#6e7a4a" filter="url(#grassTex)" d="M-5 96 C30 90 60 96 90 112 C130 134 170 160 210 176 C232 184 252 188 270 190 V215 H-5Z"/>'
+    + '<path fill="#5a5048" filter="url(#rockTex)" d="M-5 104 C26 100 54 108 84 124 C120 144 150 166 176 186 C186 196 192 206 196 215 H-5Z"/>'
+    + '<path fill="#c8a45e" filter="url(#soilTex)" d="M170 186 L270 176 L270 215 L196 215Z"/>'
+    + "".join(f'<path d="M{176 + i*4} {190 + i*4} L270 {180 + i*5}" stroke="#8a6a38" stroke-width="1.2" fill="none"/>' for i in range(6))
+    + house(232, 184, 1.4, 16) + house(254, 192, 1.1, -10, "#7d3a2c")
+    + '<g stroke="#4a3526" stroke-width="2"><path d="M204 206 L262 200"/>' + "".join(f'<path d="M{x} {208 - (x-204)*0.1:.0f} L{x+3} {198 - (x-204)*0.1:.0f}" transform="rotate({12 if x < 230 else -6} {x} {204})"/>' for x in range(206, 262, 12)) + '</g>'
+    + spirit(46, 150, 0.62, "touch", "stone", light="right", rim="#ffc08a", rune_col="#ffb347")
+    + '<g filter="url(#dust)" fill="#e0bc96" opacity="0.65"><ellipse cx="112" cy="146" rx="40" ry="14"/><ellipse cx="164" cy="176" rx="46" ry="15"/><ellipse cx="214" cy="200" rx="40" ry="12"/><ellipse cx="140" cy="128" rx="24" ry="9"/></g>'
+    + "".join(f'<g transform="translate({x} {y}) rotate({rnd(0, 360):.0f})"><path d="M{-s} {-s*0.6:.1f} L{-s*0.2:.1f} {-s} L{s} {-s*0.4:.1f} L{s*0.8:.1f} {s*0.7:.1f} L{-s*0.6:.1f} {s}Z" fill="#7a6a5a" filter="url(#rockTex)"/>'
+              f'<path d="M{-s*0.2:.1f} {-s} L{s} {-s*0.4:.1f} L{s*0.3:.1f} 0Z" fill="#ffd0a0" opacity="0.45"/><path d="M{-s*0.6:.1f} {s} L{s*0.8:.1f} {s*0.7:.1f} L0 {s*0.2:.1f}Z" fill="#000" opacity="0.35"/></g>'
+              for x, y, s in [(104, 136, 14), (140, 156, 17), (172, 172, 12), (200, 186, 15), (122, 168, 9), (222, 204, 10), (160, 140, 8), (188, 160, 9), (86, 124, 7)])
+    + '<g fill="none" stroke="#ffcf7a" stroke-width="1.1" opacity="0.6" stroke-linecap="round">' + "".join(f'<path d="M{x-14} {y-10} l10 7"/>' for x, y in [(130, 150), (190, 184), (96, 132)]) + '</g>'
+    + '<g fill="none" stroke-linejoin="round">'
+    + "".join(f'<path d="{d}" stroke="#ff8a2a" stroke-width="5" opacity="0.4" filter="url(#glow)"/><path d="{d}" stroke="#ffcf7a" stroke-width="1.8"/>' for d in ["M58 126 L74 120 L80 128 L96 124", "M58 126 L64 140 L76 146"])
+    + '</g>'
+    + finish())
+
+
 def write(name, body, w, h, scale=2, defs=DEFS):
     with open(os.path.join(OUT, name + ".svg"), "w") as f:
         f.write(f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w*scale}" height="{h*scale}" viewBox="0 0 {w} {h}">\n<defs>{defs}</defs>\n{body}\n</svg>\n')

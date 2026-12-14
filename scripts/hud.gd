@@ -14,7 +14,7 @@ signal cue(name: String)  # a sound for main to play (sound.gd)
 signal levels_changed(music: float, sfx: float)  # linear 0..1
 signal menu  # the Menu button: open the pause menu
 
-const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood"]
+const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]
 const GROWTH := ["gather", "awaken", "spread"]
 const INSTANT := ["gather"]  # played on click; Awaken waits for a pick, the other cards for a hex
 const FACE := Vector2(300, 420)  # card face size (the frame PNGs at 1x)
@@ -43,6 +43,12 @@ const CARDS := {
 		"text": "A town about to act does [b]nothing[/b] this turn."},
 	"flood": {"element": "water", "flavor": "“The river remembers its old bed.”", "type": "BY A RIVER",
 		"text": "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]{flood} resolve[/b]."},
+	"thicket": {"element": "bloom", "flavor": "“The wood keeps what it loves.”", "type": "WILD LAND",
+		"text": "Brambles: settlers can't clear, farm or land here until next turn ends."},
+	"undertow": {"element": "water", "flavor": "“The sea takes back what it carried.”", "type": "A LANDING",
+		"text": "Those landing here arrive with only [b]{undertow} resolve[/b]."},
+	"rockslide": {"element": "stone", "flavor": "“The hill lets go.”", "type": "HILLS",
+		"text": "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]{rockslide} resolve[/b]."},
 }
 ## Each spirit as the player meets it (the select panel, the status line); {reach}, {range} and
 ## {damage} are filled from the trait's numbers in Rules (trait_text).
@@ -330,6 +336,7 @@ static func card(s: GameState, id: String) -> Dictionary:
 	var names := Rules.offer(s).map(func(p): return "[b]%s[/b]" % p.capitalize()) if id == "awaken" else []
 	var n := {"gather": Rules.GATHER_ENERGY, "awaken": Rules.AWAKEN_ENERGY, "spread": Rules.SPREAD_REACH,
 		"tremor": Rules.TREMOR_DAMAGE, "overgrow": Rules.OVERGROW_DAMAGE, "flood": Rules.FLOOD_DAMAGE,
+		"undertow": Rules.SHAKEN_RESOLVE, "rockslide": Rules.ROCKSLIDE_DAMAGE,
 		"offer": " or ".join(names) if not names.is_empty() else "[b]none left[/b]"}
 	var c := {"title": id.capitalize(), "cost": -1, "flavor": d.flavor, "usable": false, "reason": "",
 		"type": d.type, "text": d.text.format(n)}
@@ -839,7 +846,7 @@ func _status_text(g) -> String:
 		var pips := "[color=#e6c45a]%s[/color][color=#555]%s[/color]" % ["■".repeat(t.resolve), "■".repeat(Rules.MAX_RESOLVE - t.resolve)]
 		out += "Town %d  %s  [color=#f0cf5a]%s[/color]\n" % [t.id, pips, "…" if g.resolving else t.intent.kind + " next"]
 	for l in s.landings:
-		out += "[color=#ffb066]⚑ Settlers land at %s after this turn[/color]\n" % [l.hex]
+		out += "[color=#ffb066]⚑ Settlers land at %s after this turn%s[/color]\n" % [l.hex, " (shaken)" if l.has("resolve") else ""]
 	if over:
 		out += "\n[b]GAME OVER: %s[/b] (%s)\n" % [GameState.Result.keys()[s.result], s.reason]
 	if g.refusal != "":

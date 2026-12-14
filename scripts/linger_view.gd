@@ -22,7 +22,7 @@ const RINGS := 4  # a flood hex's subdivisions from its centre to its corners
 
 var _fog := {}  # town hex -> holder
 var _flood := {}  # flood target hex -> sheet
-var _marks := {"tremor": {}, "overgrow": {}}  # hex -> holder
+var _marks := {"tremor": {}, "overgrow": {}, "rockslide": {}, "thicket": {}}  # hex -> holder
 var _fog_mat := ShaderMaterial.new()  # the wisps (billboards)
 var _bed_mat := ShaderMaterial.new()  # the layer on the ground
 var _flood_mat := ShaderMaterial.new()
@@ -87,7 +87,11 @@ func present(d: Dictionary, terrain, reduced: bool) -> void:
 				shown.erase(h)
 		for h in now:
 			if not shown.has(h):
-				shown[h] = _make_tremor(terrain, h) if kind == "tremor" else _make_overgrow(terrain, h)
+				match kind:
+					"tremor": shown[h] = _make_tremor(terrain, h)
+					"overgrow": shown[h] = _make_vines(terrain, h, "overgrow", Color("4f8a34"), Color("c8f08a"), [Color("f6a8c8"), Color("fff1f6")])
+					"thicket": shown[h] = _make_vines(terrain, h, "thicket", Color("3a2a1e"), Color("8a6a4a"), [Color("6a1c38"), Color("2a1c14")])
+					"rockslide": shown[h] = _make_rubble(terrain, h)
 
 
 ## Everything goes at once (a new game).
@@ -147,6 +151,21 @@ func _make_fog(terrain, h: Vector2i) -> Node3D:
 ## at rest where the effect threw them. It comes in as the effect's own cracks and rocks go.
 func _make_tremor(terrain, h: Vector2i) -> Node3D:
 	var holder := _holder("tremor", h)
+	_add_cracks(terrain, h, holder)
+	_add_rocks(terrain, h, holder)
+	_rise(holder, CRACKS_AFTER, 0.7)
+	return holder
+
+
+## Rockslide's mark on hex h: the fallen rocks, at rest.
+func _make_rubble(terrain, h: Vector2i) -> Node3D:
+	var holder := _holder("rockslide", h)
+	_add_rocks(terrain, h, holder)
+	_rise(holder, CRACKS_AFTER, 0.7)
+	return holder
+
+
+func _add_cracks(terrain, h: Vector2i, holder: Node3D) -> void:
 	for cs in EffectsView.crack_segments(terrain, h):
 		if not _cracks.has(cs.length):
 			_cracks[cs.length] = PlaneMesh.new()
@@ -159,6 +178,9 @@ func _make_tremor(terrain, h: Vector2i) -> Node3D:
 		mi.set_instance_shader_parameter("tint", COOLED)
 		mi.set_instance_shader_parameter("fade", 0.0)
 		holder.add_child(mi)
+
+
+func _add_rocks(terrain, h: Vector2i, holder: Node3D) -> void:
 	for i in 7:
 		var r := EffectsView.rock(terrain, h, i)
 		var mi := MeshInstance3D.new()
@@ -168,18 +190,16 @@ func _make_tremor(terrain, h: Vector2i) -> Node3D:
 		mi.scale = Vector3.ZERO
 		mi.set_meta("size", r.size)  # rocks grow into place as the thrown ones sink away
 		holder.add_child(mi)
-	_rise(holder, CRACKS_AFTER, 0.7)
-	return holder
 
 
-## Overgrow's mark on hex h: the four vines, grown, a bud at each tip. They take over as the
+## Overgrow's (and Thicket's brambles') mark on hex h: the four vines, grown, a bud at each tip. They take over as the
 ## effect's vines start to fade.
-func _make_overgrow(terrain, h: Vector2i) -> Node3D:
-	var holder := _holder("overgrow", h)
+func _make_vines(terrain, h: Vector2i, part: String, skin: Color, vein: Color, buds: Array) -> Node3D:
+	var holder := _holder(part, h)
 	var mat := ShaderMaterial.new()  # one per holder: it fades on its own
 	mat.shader = TENDRIL
-	mat.set_shader_parameter("skin", Color("4f8a34"))
-	mat.set_shader_parameter("vein", Color("c8f08a"))
+	mat.set_shader_parameter("skin", skin)
+	mat.set_shader_parameter("vein", vein)
 	mat.set_shader_parameter("glow", 0.25)  # as the effect's vines, so the handoff doesn't show
 	mat.set_shader_parameter("grow", 1.0)
 	mat.set_shader_parameter("fade", 0.0)
@@ -199,7 +219,7 @@ func _make_overgrow(terrain, h: Vector2i) -> Node3D:
 		bud.mesh = _quads[0.16]
 		bud.material_override = _bud_mat
 		bud.position = at + EffectsView.vine_points(k)[-1]
-		bud.set_instance_shader_parameter("tint", Color("f6a8c8") if k % 2 == 0 else Color("fff1f6"))
+		bud.set_instance_shader_parameter("tint", buds[k % 2])
 		bud.set_instance_shader_parameter("fade", 0.0)
 		holder.add_child(bud)
 	_rise(holder, VINES_AFTER, 0.05)  # at once: two dithered fades of one shape would leave holes

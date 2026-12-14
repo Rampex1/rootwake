@@ -28,7 +28,8 @@ const TEXT_SECONDS := 1.4
 const SHAKE := 0.06  # camera offset at the start of a shake (world units at the focus)
 ## The light flash each kind casts on the terrain (text casts none).
 const FLASH := {"motes": Color("ffd36a"), "ring": Color("ffd36a"), "tremor": Color("ffb347"),
-	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff")}
+	"sprout": Color("f6a8c8"), "mist": Color("d8dcff"), "flood": Color("6fd0ff"),
+	"thicket": Color("c0e07a"), "undertow": Color("4aa8e0"), "rockslide": Color("ffb347")}
 const AFTERSHOCK_DELAY := 0.35  # the shock reaches a town this long after the play lands
 const AMBER := Color("ffb347")
 
@@ -42,7 +43,7 @@ var _shake: Tween
 
 
 ## What one play shows, in order: the card's effect, then each town's loss. Entries:
-## {kind: motes|ring|tremor|sprout|mist|flood|aftershock|text, hex, hexes, text, color}. `before` is the state
+## {kind: motes|ring|tremor|sprout|mist|flood|thicket|undertow|rockslide|aftershock|text, hex, hexes, text, color}. `before` is the state
 ## before the play (a clone), `after` the state after it; neither is changed.
 static func plan(before: GameState, after: GameState, action: Dictionary) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
@@ -83,6 +84,14 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.has(h))
 			hexes.sort()
 			out.append(_e("flood", c, hexes, "", Color("5aa9e6")))
+		"thicket":
+			out.append(_e("thicket", c, [], "", GREEN))
+		"undertow":
+			out.append(_e("undertow", c, [], "shaken", Color("5aa9e6")))
+		"rockslide":
+			var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return after.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
+			hexes.sort()
+			out.append(_e("rockslide", c, hexes, "", AMBER))
 	for ev in after.events.slice(before.events.size()):  # Cairn's Aftershock reaching a town
 		if ev.begins_with("aftershock hits town "):
 			out.append(_e("aftershock", after.towns[int(ev.trim_prefix("aftershock hits town "))].home, [], "", AMBER))
@@ -98,13 +107,14 @@ static func plan(before: GameState, after: GameState, action: Dictionary) -> Arr
 
 
 ## What this turn's plays leave on the island (pure, tested): {mist: [town hex], flood: [{hex,
-## hexes}], tremor: [hex], overgrow: [hex]}, all sorted. `log` is this turn's plays that have landed;
+## hexes}], tremor: [hex], overgrow: [hex], rockslide: [hex], thicket: [hex]}, all sorted; thickets
+## come from the state (their brambles hold into the next turn), the rest from the plays. `log` is this turn's plays that have landed;
 ## Mist's fog lifts once the towns have acted (`resolving` and `step` >= 1); the rest stays until the
 ## turn ends (the log empties). A flood covers its hex and the land around it.
 static func linger(s: GameState, log: Array, step: int, resolving: bool) -> Dictionary:
 	var mist: Array = []
 	var flood: Array = []
-	var marks := {"tremor": [], "overgrow": []}  # cracked ground and rubble; vines in bloom
+	var marks := {"tremor": [], "overgrow": [], "rockslide": []}  # cracked ground and rubble; vines in bloom; fallen rocks
 	for a in log:
 		if a.get("type") != "power":
 			continue
@@ -117,14 +127,17 @@ static func linger(s: GameState, log: Array, step: int, resolving: bool) -> Dict
 				var hexes: Array = ([c] + Hex.neighbors(c)).filter(func(h): return s.map.terrain.get(h, Island.T.OCEAN) != Island.T.OCEAN)
 				hexes.sort()
 				flood.append({"hex": c, "hexes": hexes})
-			"tremor", "overgrow":
+			"tremor", "overgrow", "rockslide":
 				if not c in marks[a.id]:
 					marks[a.id].append(c)
 	mist.sort()
 	flood.sort_custom(func(x, y): return x.hex < y.hex)
-	marks.tremor.sort()
-	marks.overgrow.sort()
-	return {"mist": mist, "flood": flood, "tremor": marks.tremor, "overgrow": marks.overgrow}
+	for k in marks:
+		marks[k].sort()
+	var thicket: Array = s.thickets.keys()
+	thicket.sort()
+	return {"mist": mist, "flood": flood, "tremor": marks.tremor, "overgrow": marks.overgrow,
+		"rockslide": marks.rockslide, "thicket": thicket}
 
 
 ## A shared seamless noise texture (`normal`: as a normal map, for ripples).
@@ -221,6 +234,28 @@ func play(e: Dictionary, terrain, reduced: bool) -> void:
 					_burst(at + Vector3(0, 0.1, 0), Color("d6eeff"), 14, 0.7, Vector3.UP, 45.0, Vector2(1.0, 1.8), -5.0, 0.045, DROP, delay).set_meta("part", "splash")
 			_mark(ground(terrain, e.hex, 0.1), Color("f2faff"), RING, 0.5, 1.8, 0.9).set_meta("part", "foam")
 			_burst(ground(terrain, e.hex, 0.1), Color("cfe8f8"), 36, 0.9, Vector3.UP, 40.0, Vector2(1.4, 2.4), -5.0, 0.05, DROP).set_meta("part", "splash")
+		"thicket":  # dark thorny brambles coil up out of the ground; leaves and thorns flick off
+			var at := ground(terrain, e.hex, 0.02)
+			_vines(at, Color("3a2a1e"), Color("8a6a4a"), "bramble")
+			var l := _burst(at + Vector3(0, 0.3, 0), Color("4f7a32"), 18, 1.2, Vector3.UP, 70.0, Vector2(0.5, 1.1), -1.0, 0.07, LEAF, 0.2)
+			_tumble(l)
+			l.set_meta("part", "leaf")
+			_burst(at + Vector3(0, 0.4, 0), Color("2a1c14"), 16, 0.8, Vector3.UP, 80.0, Vector2(0.6, 1.2), -2.0, 0.05, SPARK, 0.4).set_meta("part", "thorns")
+		"undertow":  # the sea draws in: a ring of water closing on the landing, spray sucked down
+			var at := ground(terrain, e.hex, 0.08)
+			_mark(at, Color("2f78b4"), RING, 1.9, 0.2, 1.1).set_meta("part", "undertow")
+			_mark(at + Vector3(0, 0.02, 0), Color("d8f1ff"), RING, 1.5, 0.1, 0.9, 0.25).set_meta("part", "undertow")
+			_burst(at + Vector3(0, 0.5, 0), Color("cfe8f8"), 24, 0.9, Vector3.DOWN, 50.0, Vector2(0.4, 1.0), 3.0, 0.05, DROP, 0.2).set_meta("part", "spray")
+		"rockslide":  # the hill lets go: rocks tumble, dust rolls over each hex around it
+			_debris(terrain, e.hex)
+			for h in e.hexes:
+				var delay := 0.15 * Hex.distance(e.hex, h)
+				var d := _burst(ground(terrain, h, 0.15), Color("c9a77e"), 14, 1.0, Vector3.UP, 70.0, Vector2(0.4, 0.9), -0.6, 0.12, GLOW, delay)
+				d.set_meta("part", "slide")
+				d.set_meta("delay", delay)
+			_dust(terrain, e.hex)
+			if cam != null and not reduced:
+				shake(cam)
 		"text":
 			_text(ground(terrain, e.hex, 0.9), e.hex, e.text, e.color)
 
@@ -314,15 +349,15 @@ func _root(terrain, a: Vector2i, b: Vector2i) -> float:
 
 ## Four vines that spiral up from around `at`, curl at the top, hold, and fade (the lingering vines,
 ## the same shapes, take over as they go).
-func _vines(at: Vector3) -> void:
+func _vines(at: Vector3, skin := Color("4f8a34"), vein := Color("c8f08a"), part := "vine") -> void:
 	for k in 4:
 		var mi := MeshInstance3D.new()
 		mi.mesh = vine_mesh(k)
 		mi.position = at
-		var mat := _tendril(Color("4f8a34"), Color("c8f08a"), 0.25)
+		var mat := _tendril(skin, vein, 0.25)
 		mi.material_override = mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.set_meta("part", "vine")
+		mi.set_meta("part", part)
 		add_child(mi)
 		var tw := mi.create_tween()
 		tw.tween_interval(0.05 * k)
