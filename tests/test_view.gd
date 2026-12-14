@@ -3242,17 +3242,22 @@ func _lv_main_tremor(main, lv: Variant) -> void:
 
 ## A normal game (it saves) with a Mist played this turn: [game, its town], or [].
 func _lv_mist_game() -> Array:
-	for sd in 40:
+	for sd in 40:  # D4: Mist granted by Awakening it when offered (a recorded move, so the save replays it), not by luck of the offer
 		var g := Game.new()
 		g.start(sd)
-		for i in 4:
-			g.act(_auto_growth(g.state, i))
+		for turn in Rules.LAST_TURN:
+			if g.state.phase == GameState.Phase.OVER:
+				break
+			var grow := {"type": "growth", "option": "gather"}
+			if not "mist" in g.state.powers and "mist" in _offer(g.state):
+				grow = {"type": "growth", "option": "awaken", "pick": "mist"}
+			if not g.act(grow):
+				break
+			if turn >= 3 and "mist" in g.state.powers:
+				var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
+				if not ms.is_empty() and g.act({"type": "power", "id": "mist", "target": ms[0]}):
+					return [g, ms[0]]
 			g.end_turn()
-		if g.state.phase == GameState.Phase.OVER or not g.act({"type": "growth", "option": "gather"}):
-			continue
-		var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
-		if not ms.is_empty() and g.act({"type": "power", "id": "mist", "target": ms[0]}):
-			return [g, ms[0]]
 	return []
 
 
