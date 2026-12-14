@@ -37,7 +37,9 @@ const SCAR_LOSE_PER := 5  # lose when SCAR_LOSE_PER * scars >= land (5 = 20%)
 const POWERS := {"tremor": {"cost": 1, "reach": RANGE}, "overgrow": {"cost": 2, "reach": RANGE},
 	"mist": {"cost": 1, "reach": RANGE}, "flood": {"cost": 3, "reach": RANGE}, "thicket": {"cost": 1, "reach": RANGE},
 	"undertow": {"cost": 1, "reach": 4}, "rockslide": {"cost": 2, "reach": RANGE}, "wisp": {"cost": 1, "reach": RANGE},
-	"dread": {"cost": 2, "reach": RANGE}, "regrow": {"cost": 2, "reach": RANGE}, "windseed": {"cost": 2, "reach": 3}}  # every power; reach: hexes from a root
+	"dread": {"cost": 2, "reach": RANGE}, "regrow": {"cost": 2, "reach": RANGE}, "windseed": {"cost": 2, "reach": 3},
+	"quake": {"cost": 2, "reach": RANGE}, "squall": {"cost": 2, "reach": 4},
+	"wellspring": {"cost": 1, "reach": RANGE, "once": true}}  # every power; reach: hexes from a root; once: once a turn
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
 const OVERGROW_DAMAGE := 1
@@ -45,6 +47,9 @@ const ROCKSLIDE_DAMAGE := 1
 const THICKET_TURNS := 1  # a Thicket played on turn T holds while turn <= T + this (two settlers' turns)
 const SHAKEN_RESOLVE := 3  # an Undertow-shaken landing's town arrives with this resolve
 const DREAD_AT := 3  # Dread drives off a town at this resolve or less
+const QUAKE_RANGE := 2  # Quake shakes every town whose home is this close to the target
+const QUAKE_DAMAGE := 1
+const WELLSPRING_ENERGY := 3
 const NEED_TARGET := "target a hex on the map"  # legal's first refusal that depends on the target (hud.gd relies on it)
 const NEED_PICK := "choose a power to awaken"  # Awaken without a pick (hud.gd relies on it)
 
@@ -422,6 +427,8 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	var id := str(a.get("id", ""))
 	if not id in s.powers:
 		return "%s is not awakened" % id
+	if POWERS.get(id, {}).get("once", false) and id in s.used:
+		return "once a turn"
 	if cost(s, id) > s.energy:
 		return "not enough energy"
 	if not c is Vector2i or not m.terrain.has(c):
@@ -469,7 +476,39 @@ static func legal(s: GameState, a: Dictionary) -> String:
 			if not is_soil(m, c) or m.surface[c] != MapData.Surface.NATURAL or m.improvements.has(c):
 				return "windseed targets untouched forest, meadow or hills"
 			return "already rooted" if s.roots.has(c) else ""
+		"quake":
+			return "" if m.terrain[c] != T.OCEAN else "quake targets land"
+		"squall":
+			if _landing_at(s, c) == null:
+				return "squall targets a landing"
+			return "" if squall_to(s, c) != null else "nowhere to blow it"
+		"wellspring":
+			return "" if s.roots.has(c) and m.rivers.touches(c) else "wellspring draws from a rooted hex by a river"
 	return "unknown power"
+
+
+## Squall: where the landing at c is blown: the legal landing hex farthest from its closest root
+## (not c, not another landing's, and spaced from the other landings if there are any; ties: lowest),
+## or null if none is farther from the roots than c.
+static func squall_to(s: GameState, c: Vector2i) -> Variant:
+	var others: Array = s.landings.map(func(l): return l.hex).filter(func(h): return h != c)
+	var keys: Array = s.map.terrain.keys()
+	keys.sort()
+	var best: Variant = null
+	var far := _root_distance(s, c)
+	for h in keys:
+		if h != c and not h in others and legal_landing(s, h) \
+				and others.all(func(o): return Hex.distance(h, o) >= LANDING_SPACING) and _root_distance(s, h) > far:
+			best = h
+			far = _root_distance(s, h)
+	return best
+
+
+static func _root_distance(s: GameState, c: Vector2i) -> int:
+	var d := 1 << 20
+	for r in s.roots:
+		d = mini(d, Hex.distance(r, c))
+	return d
 
 
 ## Wisp: the lowest-id live, non-idle town that could work hex c instead of its current target, or null.
@@ -556,6 +595,16 @@ static func apply(s: GameState, a: Dictionary) -> void:
 					m.clear_improvement(h, MapData.Surface.NATURAL)
 		"windseed":
 			s.roots[c] = true
+		"quake":  # every town near the target shakes, in id order
+			for t in s.towns:
+				if t.alive and Hex.distance(t.home, c) <= QUAKE_RANGE:
+					damage(s, t, QUAKE_DAMAGE)
+		"squall":
+			var to: Vector2i = squall_to(s, c)
+			_landing_at(s, c).hex = to
+			s.events.append("squall blows the landing to %s" % to)
+		"wellspring":
+			s.energy += WELLSPRING_ENERGY
 	end_check(s, false)
 	assert_roots(s)
 
