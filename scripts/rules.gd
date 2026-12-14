@@ -36,13 +36,15 @@ const REUSE_COST := 1  # each extra use of a power in a turn costs this much mor
 const SCAR_LOSE_PER := 5  # lose when SCAR_LOSE_PER * scars >= land (5 = 20%)
 const POWERS := {"tremor": {"cost": 1, "reach": RANGE}, "overgrow": {"cost": 2, "reach": RANGE},
 	"mist": {"cost": 1, "reach": RANGE}, "flood": {"cost": 3, "reach": RANGE}, "thicket": {"cost": 1, "reach": RANGE},
-	"undertow": {"cost": 1, "reach": 4}, "rockslide": {"cost": 2, "reach": RANGE}}  # every power; reach: hexes from a root
+	"undertow": {"cost": 1, "reach": 4}, "rockslide": {"cost": 2, "reach": RANGE}, "wisp": {"cost": 1, "reach": RANGE},
+	"dread": {"cost": 2, "reach": RANGE}, "regrow": {"cost": 2, "reach": RANGE}, "windseed": {"cost": 2, "reach": 3}}  # every power; reach: hexes from a root
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
 const OVERGROW_DAMAGE := 1
 const ROCKSLIDE_DAMAGE := 1
 const THICKET_TURNS := 1  # a Thicket played on turn T holds while turn <= T + this (two settlers' turns)
 const SHAKEN_RESOLVE := 3  # an Undertow-shaken landing's town arrives with this resolve
+const DREAD_AT := 3  # Dread drives off a town at this resolve or less
 const NEED_TARGET := "target a hex on the map"  # legal's first refusal that depends on the target (hud.gd relies on it)
 const NEED_PICK := "choose a power to awaken"  # Awaken without a pick (hud.gd relies on it)
 
@@ -454,7 +456,28 @@ static func legal(s: GameState, a: Dictionary) -> String:
 			return "already shaken" if l.has("resolve") else ""
 		"rockslide":
 			return "" if m.terrain.get(c) == T.HILLS else "rockslide targets hills"
+		"wisp":
+			return "" if wisp_town(s, c) != null else "wisp leads a town's settlers to other land they could work"
+		"dread":
+			var t: Variant = _town_at(s, c)
+			if t == null:
+				return "dread targets a town"
+			return "" if t.resolve <= DREAD_AT else "only a town at %d resolve or less flees" % DREAD_AT
+		"regrow":
+			return "" if m.surface[c] == MapData.Surface.SCARRED else "regrow targets scarred land"
+		"windseed":
+			if not is_soil(m, c) or m.surface[c] != MapData.Surface.NATURAL or m.improvements.has(c):
+				return "windseed targets untouched forest, meadow or hills"
+			return "already rooted" if s.roots.has(c) else ""
 	return "unknown power"
+
+
+## Wisp: the lowest-id live, non-idle town that could work hex c instead of its current target, or null.
+static func wisp_town(s: GameState, c: Vector2i) -> Variant:
+	for t in s.towns:
+		if t.alive and t.intent.kind != IDLE and t.intent.target != c and c in candidates(s, t, t.intent.kind):
+			return t
+	return null
 
 
 ## Every hex `a` (an action without a target) could legally target now, sorted.
@@ -518,6 +541,21 @@ static func apply(s: GameState, a: Dictionary) -> void:
 			s.thickets[c] = s.turn + THICKET_TURNS
 		"undertow":
 			_landing_at(s, c)["resolve"] = SHAKEN_RESOLVE
+		"wisp":
+			var t: Dictionary = wisp_town(s, c)
+			t.intent.target = c
+			s.events.append("wisp leads town %d" % t.id)
+		"dread":
+			var t: Dictionary = _town_at(s, c)
+			leave(s, t)
+			if s.spirit == "cairn":
+				_aftershock(s, t)
+		"regrow":  # the scar and every scarred neighbour grow wild
+			for h in [c] + Hex.neighbors(c):
+				if m.surface.get(h) == MapData.Surface.SCARRED:
+					m.clear_improvement(h, MapData.Surface.NATURAL)
+		"windseed":
+			s.roots[c] = true
 	end_check(s, false)
 	assert_roots(s)
 
