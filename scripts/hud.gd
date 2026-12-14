@@ -605,6 +605,7 @@ func set_armed(id: String) -> void:
 func _show_picker() -> void:
 	_picker.visible = _armed == "awaken" and _state != null and not _resolving
 	if not _picker.visible:
+		_picker_ids = []  # rebuilt on the next opening: the next game may be another spirit's
 		return
 	hover("")
 	var ids := Rules.offer(_state)
@@ -777,12 +778,12 @@ func _build_face(parent: Control, id: String) -> void:
 			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
-## Puts card id's element on a face: its frame, number and inks.
 ## Card id's art with the current game's spirit in it.
 func _art(id: String) -> Texture2D:
 	return load("res://assets/cards/%s/%s.png" % [_state.spirit, id])
 
 
+## Puts card id's element on a face: its frame, number and inks.
 func _dress(face: Control, id: String) -> void:
 	var e: String = CARDS[id].element
 	(face.get_node("Frame") as TextureRect).texture = load("res://assets/cards/frame_%s.png" % e)

@@ -4232,6 +4232,7 @@ func _d2b_hand() -> void:
 func _test_spirit_art() -> void:
 	_d3_files()
 	_d3_hud()
+	_d3_hud_reused()
 	_d3_portraits()
 
 
@@ -4274,6 +4275,32 @@ func _d3_hud() -> void:
 			check(zart != null and zart.texture != null and zart.texture == load(want), "D3: %s game: the enlarged %s shows %s (got %s)"
 				% [sp, id, want, zart.texture.resource_path if zart != null and zart.texture != null else null])
 		hud.free()
+
+
+# review: one HUD across games of each spirit (as main reuses it): the hand, the zoom and Awaken's
+# picker show the current game's spirit, never the last one's
+func _d3_hud_reused() -> void:
+	var hud: Variant = HudR.new()
+	for sp in D2A_SPIRITS:
+		var g := Game.new()
+		g.start(7, sp)
+		g.act({"type": "growth", "option": "gather"})
+		g.state.phase = GameState.Phase.GROWTH  # back to growth with every power but mist: Awaken offers mist only
+		g.state.powers.assign(Rules.POWERS.keys().filter(func(p): return p != "mist"))
+		hud.show_game(g)
+		var hand := (hud.cards["flood"] as Button).get_node("Art") as TextureRect
+		check(hand.texture == load("res://assets/cards/%s/flood.png" % sp), "D3 review: reused HUD, %s game: hand art is %s's" % [sp, sp])
+		hud.hover("flood")
+		var zart := hud._zoom.get_node_or_null("Art") as TextureRect
+		check(zart != null and zart.texture == load("res://assets/cards/%s/flood.png" % sp), "D3 review: reused HUD, %s game: zoom art is %s's" % [sp, sp])
+		hud.hover("")
+		hud.set_armed("awaken")
+		var faces: Array = hud._picker_row.get_children()
+		var part: Variant = faces[0].get_node_or_null("Art") if faces.size() == 1 else null
+		check(part != null and part.texture == load("res://assets/cards/%s/mist.png" % sp),
+			"D3 review: reused HUD, %s game: Awaken's picker shows %s's mist (got %s)" % [sp, sp, part.texture.resource_path if part != null and part.texture != null else faces.size()])
+		hud.set_armed("")
+	hud.free()
 
 
 # the spirit-select portraits: 720x400, three different images
