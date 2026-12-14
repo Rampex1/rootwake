@@ -1,6 +1,8 @@
 extends SceneTree
-## Run: godot --headless --path . --script res://tests/test_bots.gd [-- --spirit=ID] (default moss);
-## tests/bots.sh runs every spirit in parallel and checks the loss reasons over all of them.
+## Run: godot --headless --path . --script res://tests/test_bots.gd [-- --spirit=ID] [--seeds=N] (default moss,
+## 100 seeds); tests/bots.sh [--seeds=N] runs every spirit in parallel and checks the loss reasons over all of
+## them. --seeds=N (N < 100) is a quick look while working: same checks on fewer seeds, noisier; the
+## milestone gate is the full 100.
 ## Three bots play whole games on seeds 0-99 through Game; checks the balance targets of
 ## research/design/rules-engine.md §8 and prints the numbers G4 tunes against, plus per-power
 ## statistics (offered when the bot awakened, picked, used per game) and the wall time.
@@ -11,7 +13,7 @@ const GameState = preload("res://scripts/game_state.gd")
 const Rules = preload("res://scripts/rules.gd")
 const Game = preload("res://scripts/game.gd")
 
-const SEEDS := 100
+const SEEDS := 100  # the full run (the gate)
 const TURN_CAP := 50
 const BOTS := ["idle", "random", "greedy"]
 const REPLAY_SEEDS := 20  # seeds 0-19 are played twice (determinism); every seed plays once
@@ -25,6 +27,7 @@ var _random_ended_early := 0
 var _powers := {}  # bot -> {power id -> {offered, picked, used}} over its first play of every seed
 var _tally := false  # the game being played counts towards _powers
 var spirit := "moss"  # --spirit=ID: every game is played with this spirit
+var seeds := SEEDS  # --seeds=N: play seeds 0..N-1 only
 static var _river_reach := -1  # Rules.RIVER_REACH (read by name, so this file parses before it exists)
 
 
@@ -39,7 +42,9 @@ func _init() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--spirit="):
 			spirit = a.trim_prefix("--spirit=")
-	print("spirit: %s" % spirit)
+		if a.begins_with("--seeds="):
+			seeds = clampi(a.trim_prefix("--seeds=").to_int(), 1, SEEDS)
+	print("spirit: %s, seeds 0-%d%s" % [spirit, seeds - 1, "" if seeds == SEEDS else " (quick look; the gate is the full %d)" % SEEDS])
 	var R: Script = Rules
 	check(R.has_method("offer"), "Rules.offer(s) exists")
 	var reasons := {}
@@ -51,13 +56,13 @@ func _init() -> void:
 	for bot in BOTS:
 		stats[bot] = _run_bot(bot, reasons)
 	if spirit == "moss":
-		check(stats.random.wins * 100 < 5 * SEEDS, "random wins < 5%% (%d of %d)" % [stats.random.wins, SEEDS])
-		check(stats.greedy.wins * 100 >= 20 * SEEDS and stats.greedy.wins * 100 <= 80 * SEEDS,
-			"greedy wins 20-80%% (%d of %d)" % [stats.greedy.wins, SEEDS])
+		check(stats.random.wins * 100 < 5 * seeds, "random wins < 5%% (%d of %d)" % [stats.random.wins, seeds])
+		check(stats.greedy.wins * 100 >= 20 * seeds and stats.greedy.wins * 100 <= 80 * seeds,
+			"greedy wins 20-80%% (%d of %d)" % [stats.greedy.wins, seeds])
 		check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "greedy median winning turn >= 10 (%s)" % stats.greedy.win_turn)
 	else:  # loose bounds until the other spirits are tuned
-		check(stats.random.wins * 100 < 10 * SEEDS, "%s: random wins < 10%% (%d of %d)" % [spirit, stats.random.wins, SEEDS])
-		check(stats.greedy.wins >= 1, "%s: greedy wins at least once (%d of %d)" % [spirit, stats.greedy.wins, SEEDS])
+		check(stats.random.wins * 100 < 10 * seeds, "%s: random wins < 10%% (%d of %d)" % [spirit, stats.random.wins, seeds])
+		check(stats.greedy.wins >= 1, "%s: greedy wins at least once (%d of %d)" % [spirit, stats.greedy.wins, seeds])
 	for i in BOTS.size():
 		check(_ms[i] < 2.0, "%s: end_turn + preview < 2 ms (%.3f)" % [BOTS[i], _ms[i]])
 	_check_actions_complete()
@@ -91,7 +96,7 @@ func _run_bot(bot: String, reasons: Dictionary) -> Dictionary:
 	_powers[bot] = {}
 	for id in Rules.POWERS:
 		_powers[bot][id] = {"offered": 0, "picked": 0, "used": 0}
-	for sd in SEEDS:
+	for sd in seeds:
 		_tally = true
 		var a := _play(bot, sd)
 		_tally = false
@@ -120,13 +125,13 @@ func _run_bot(bot: String, reasons: Dictionary) -> Dictionary:
 	for t in win_turns:
 		by_turn[t] = by_turn.get(t, 0) + 1
 	print("%-6s wins %3d/%d, losses %s, median length %s, median winning turn %s %s, landings moved %d/%d, scar losses before turn %d: %d"
-		% [bot, wins, SEEDS, lost, out.length, out.win_turn, by_turn, moved, landed, Rules.LAST_TURN, early_scars])
+		% [bot, wins, seeds, lost, out.length, out.win_turn, by_turn, moved, landed, Rules.LAST_TURN, early_scars])
 	if bot != "idle":
 		var ids: Array = Rules.POWERS.keys()
 		ids.sort()
 		for id in ids:
 			var p: Dictionary = _powers[bot][id]
-			print("powers %-6s %-8s offered %3d, picked %3d, used %.2f per game" % [bot, id, p.offered, p.picked, p.used / float(SEEDS)])
+			print("powers %-6s %-8s offered %3d, picked %3d, used %.2f per game" % [bot, id, p.offered, p.picked, p.used / float(seeds)])
 	return out
 
 
@@ -280,33 +285,43 @@ static func _offer(s: GameState) -> Array:
 
 
 ## Every legal action, in a fixed order: Gather, Awaken per offered pick (sorted), Spread, powers.
+## Each is tried only on hexes within its own reach of a root (Tide: plus river hexes within River reach),
+## so a long-reach power doesn't widen every other power's search.
 static func actions(s: GameState) -> Array:
-	var near := {}
-	var reach: int = Rules.SPREAD_REACH
-	for id in s.powers:  # the powers owned (D2b: Undertow's reach 4 would slow every spirit); _scan stays independent
-		reach = maxi(reach, Rules.POWERS.get(id, {}).get("reach", 0))
-	if s.spirit == "tide":  # River reach: powers reach farther along rivers (not for the others: slower)
-		if _river_reach < 0:
-			_river_reach = (Rules as Script).get_script_constant_map().get("RIVER_REACH", 4)
-		reach = maxi(reach, _river_reach)
-	for r in s.roots:
-		for c in _disc(r, reach):
-			near[c] = true
-	var hexes: Array = near.keys()
-	hexes.sort()
+	var river := s.spirit == "tide"
+	if river and _river_reach < 0:
+		_river_reach = (Rules as Script).get_script_constant_map().get("RIVER_REACH", 4)
+	var near := {}  # cache: reach * 2 + river -> sorted hexes
 	var out := [{"type": "growth", "option": "gather"}]
 	var picks := _offer(s)
 	picks.sort()
 	for id in picks:
 		out.append({"type": "growth", "option": "awaken", "pick": id})
-	for c in hexes:
+	for c in _near(s, Rules.SPREAD_REACH, false, near):
 		out.append({"type": "growth", "option": "spread", "target": c})
 	var ids: Array = s.powers.duplicate()
 	ids.sort()
 	for id in ids:
-		for c in hexes:
+		for c in _near(s, Rules.POWERS.get(id, {}).get("reach", Rules.RANGE), river, near):
 			out.append({"type": "power", "id": id, "target": c})
 	return out.filter(func(a): return Rules.legal(s, a) == "")
+
+
+## Sorted hexes within `reach` of a root, plus (river) hexes a river touches within River reach.
+static func _near(s: GameState, reach: int, river: bool, cache: Dictionary) -> Array:
+	var key := reach * 2 + int(river)
+	if cache.has(key):
+		return cache[key]
+	var n := maxi(reach, _river_reach) if river else reach
+	var set := {}
+	for r in s.roots:
+		for c in _disc(r, n):
+			if Hex.distance(r, c) <= reach or s.map.rivers.touches(c):
+				set[c] = true
+	var out: Array = set.keys()
+	out.sort()
+	cache[key] = out
+	return out
 
 
 ## Hexes within n of c.

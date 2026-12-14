@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Runs tests/test_bots.gd for every spirit in parallel (one godot process each), prints each output,
+# Runs tests/test_bots.gd for every spirit (extra arguments, e.g. --seeds=30, pass through) in parallel (one godot process each), prints each output,
 # and pools their BOTS lines: exits 1 if a process failed or printed no BOTS line, a spirit had
 # failures, or a loss reason (scarred, roots, outlasted) never occurred across all spirits.
 cd "${0:A:h}/.." || exit 1
@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 typeset -A pids
 for s in $spirits; do
   # the alarm kills a hung run (a script compile error can hang godot)
-  perl -e 'alarm 900; exec @ARGV' godot --headless --path . --script res://tests/test_bots.gd -- --spirit=$s >$tmp/$s.txt 2>&1 &
+  perl -e 'alarm 900; exec @ARGV' godot --headless --path . --script res://tests/test_bots.gd -- --spirit=$s "$@" >$tmp/$s.txt 2>&1 &
   pid=$!  # (a subscripted assignment doesn't expand $! in zsh)
   pids[$s]=$pid
 done
