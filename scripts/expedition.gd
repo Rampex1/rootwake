@@ -83,7 +83,8 @@ static func valid(v: Variant, pool: Dictionary) -> bool:
 		return not v.has("blessing") and v.powers.is_empty() and v.paths.is_empty()
 	if not v.get("blessing") is String or not EVENTS.values().any(func(event): return event.has(v.blessing)):
 		return false
-	if v.powers.size() < 2 or v.powers.size() > pool.size() or v.paths.size() > 2 * v.route.size():
+	# Stage 1 grants up to 2 evolutions; each later stage adds up to 2 plus 1 from Stone Circle ("listen").
+	if v.powers.size() < 2 or v.powers.size() > pool.size() or v.paths.size() > 3 * v.route.size() - 1:
 		return false
 	for power in v.powers:
 		if not pool.has(power) or v.powers.count(power) != 1:

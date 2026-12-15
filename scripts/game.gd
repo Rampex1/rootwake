@@ -9,6 +9,7 @@ const MapData = preload("res://scripts/map_data.gd")
 const Game = preload("res://scripts/game.gd")  # self, for from_save
 
 const SAVE_VERSION := 2
+const DRAFT_POOL := "d5"
 
 var state: GameState
 var snapshot: GameState  # the state at the start of this turn
@@ -48,9 +49,9 @@ const PLAYTEST_TURNS := 4  # instant turns before the position is taken (towns h
 const PLAYTEST_TRIES := 50
 
 
-## Playtest: a mid-game position on `seed` (or the next seed that works) where every power can be
-## tried at once: 4 turns played (Awaken, Awaken, Gather, Gather; each Awaken takes
-## the first offer), then every power owned, a root next to each live town, 99 energy. Kept only if every live town has a root in range, Spread and every power have a
+## Playtest: a mid-game position on `seed` (or the next seed that works) with every power in hand.
+## Setup uses 4 turns played (Awaken, Awaken, Gather, Gather; each Awaken takes
+## the first offer), then every power owned, a root next to each live town, 99 energy. Kept only if every live town has a root in range, Spread and the four original powers have a
 ## target (after Gather) and a Flood target touches a town's farm or camp; otherwise the last try is
 ## kept as it is (ponytail: unreached in seeds 0-59, at most 5 skipped of PLAYTEST_TRIES).
 func start_playtest(seed: int, spirit := "moss") -> void:
@@ -305,6 +306,8 @@ func _refresh_set(moved: Array[Vector2i]) -> Array[Vector2i]:
 func to_save() -> Dictionary:
 	var record: Array = (past + log).duplicate(true)
 	var data := {"version": SAVE_VERSION, "spirit": state.spirit, "seed": state.seed, "record": record, "turn": state.turn, "digest": state.digest()}
+	if not state.legacy_draft:
+		data.draft_pool = DRAFT_POOL
 	if not state.setup.is_empty():
 		data.setup = state.setup.duplicate(true)
 	if event_branch != "":
@@ -325,7 +328,12 @@ static func from_save(d: Dictionary) -> Game:
 		return null
 	if Rules.A.EXTRA.has(d.spirit) and setup.is_empty():
 		return null
+	if d.has("draft_pool") and (not d.draft_pool is String or d.draft_pool != DRAFT_POOL):
+		return null
 	g.start(d.seed, d.spirit, setup)
+	# Keep old offers for the entire island, including undo of a mid-turn draft.
+	g.state.legacy_draft = not d.has("draft_pool")
+	g.snapshot.legacy_draft = g.state.legacy_draft
 	for a in d.record:
 		if not a is Dictionary:
 			return null

@@ -57,6 +57,8 @@ bake fly_3 "$SFX/paper_04.ogg" -12
 bake chime_1  "$RPG/item_gem_01.ogg" -8
 bake chime_2  "$RPG/item_gem_03.ogg" -8
 bake chime_3  "$RPG/item_gem_04.ogg" -8
+# Wisp: a gem chime, slowed, with a long airy echo
+bake wisp_1 "$RPG/item_gem_03.ogg" -10 "asetrate=44100*0.75,aresample=44100,aecho=0.8:0.7:220|440:0.45|0.3,apad=pad_dur=0.6"
 bake awaken_1 "$RPG/spell_01.ogg"    -6
 bake root_1   "$RPG/item_wood_01.ogg" -8
 bake root_2   "$RPG/item_wood_03.ogg" -8
@@ -69,6 +71,8 @@ bake rockslide_1 "$BFH/bfh1_rock_falling_01.ogg" -4 "asetrate=44100*0.65,aresamp
 bake aftershock_1 "$BFH/bfh1_rock_breaking_01.ogg" -6 "adelay=350,asetrate=44100*0.64,aresample=44100,aecho=0.8:0.5:220:0.35"
 bake leaves_1 "$RPG/book_03.ogg" -8
 bake leaves_2 "$RPG/book_04.ogg" -8
+# Regrow: the leaves, a little brighter, with a soft double echo
+bake regrow_1 "$RPG/book_04.ogg" -8 "asetrate=44100*1.12,aresample=44100,aecho=0.6:0.4:80|160:0.3|0.2"
 bake water_1  "$WAT/splash_04.ogg" -5
 bake water_2  "$WAT/splash_07.ogg" -5
 bake water_3  "$WAT/splash_01.ogg" -5
@@ -77,6 +81,16 @@ ffmpeg -v error -y -f lavfi -i "anoisesrc=color=pink:duration=2.4:seed=7:amplitu
 	-af "lowpass=f=700,highpass=f=120,tremolo=f=0.7:d=0.5,afade=t=in:d=0.8,afade=t=out:st=1.3:d=1.1" \
 	-ar 44100 -ac 1 "$DL/wind.wav"
 bake wind_1 "$DL/wind.wav" -9
+# Windseed: a breath of the wind, thinned
+bake windseed_1 "$DL/wind.wav" -10 "atrim=0:1.8,highpass=f=500,afade=t=in:d=0.4,afade=t=out:st=1.1:d=0.7"
+# Dread: the stones, far lower, muffled, with an echo
+bake dread_1 "$RPG/stones_03.ogg" -6 "$LOW,asetrate=44100*0.55,aresample=44100,lowpass=f=900,aecho=0.8:0.5:300:0.35"
+# Quake: the rock break, far lower and muffled, with a rolling double echo
+bake quake_1 "$BFH/bfh1_rock_breaking_01.ogg" -4 "asetrate=44100*0.6,aresample=44100,lowpass=f=1200,aecho=0.8:0.6:250|500:0.4|0.25"
+# Squall: the wind, quicker and gusting
+bake squall_1 "$DL/wind.wav" -8 "atempo=1.3,highpass=f=300,tremolo=f=3:d=0.6"
+# Wellspring: a splash, brighter, welling in echoes
+bake wellspring_1 "$WAT/splash_01.ogg" -7 "asetrate=44100*1.2,aresample=44100,aecho=0.6:0.5:120|240:0.35|0.2,apad=pad_dur=0.3"
 # hits
 bake thud_1  "$BFH/bfh1_wood_hit_02.ogg" -8 "asetrate=44100*0.85,aresample=44100"
 bake thud_2  "$BFH/bfh1_hit_02.ogg"      -8 "asetrate=44100*0.85,aresample=44100"

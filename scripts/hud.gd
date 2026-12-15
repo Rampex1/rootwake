@@ -1,7 +1,7 @@
 extends CanvasLayer
 ## Game-mode HUD: a hand of illustrated cards (growth options and powers), the status panel,
 ## the event log, and Undo / End turn. View only: reads a Game, emits what the player clicked.
-## Card art: art/cards/*.svg baked to assets/cards/*.png (tools/bake_cards.sh); the text is drawn here.
+## Card art: art/cards/<spirit>/*.svg baked to assets/cards/<spirit>/*.png (tools/bake_cards.sh); the text is drawn here.
 
 const Rules = preload("res://scripts/rules.gd")
 const GameState = preload("res://scripts/game_state.gd")
@@ -14,7 +14,7 @@ signal cue(name: String)  # a sound for main to play (sound.gd)
 signal levels_changed(music: float, sfx: float)  # linear 0..1
 signal menu  # the Menu button: open the pause menu
 
-const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]
+const IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed", "quake", "squall", "wellspring"]
 const GROWTH := ["gather", "awaken", "spread"]
 const INSTANT := ["gather"]  # played on click; Awaken waits for a pick, the other cards for a hex
 const FACE := Vector2(300, 420)  # card face size (the frame PNGs at 1x)
@@ -49,9 +49,24 @@ const CARDS := {
 		"text": "Those landing here arrive with only [b]{undertow} resolve[/b]."},
 	"rockslide": {"element": "stone", "flavor": "“The hill lets go.”", "type": "HILLS",
 		"text": "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]{rockslide} resolve[/b]."},
+	"wisp": {"element": "mist", "flavor": "“Follow the light. It knows the way.”", "type": "A TOWN'S NEXT LAND",
+		"text": "A town about to work other land goes here instead."},
+	"dread": {"element": "mist", "flavor": "“Something watches from the trees.”", "type": "A SHAKEN TOWN",
+		"text": "A town at [b]{dread} resolve[/b] or less flees."},
+	"regrow": {"element": "bloom", "flavor": "“Nothing here is ever quite dead.”", "type": "SCARRED LAND",
+		"text": "This scar and every scar beside it grow wild again."},
+	"windseed": {"element": "bloom", "flavor": "“The wind remembers where to plant.”", "type": "WILD LAND",
+		"text": "A new root takes hold here."},
+	"quake": {"element": "stone", "flavor": "“The whole valley drew one breath.”", "type": "ANY LAND",
+		"text": "Every town within [b]{quake_range}[/b] loses [b]{quake} resolve[/b]."},
+	"squall": {"element": "water", "flavor": "“The sea has not said yes.”", "type": "A LANDING",
+		"text": "The landing is blown to the shore farthest from your roots."},
+	"wellspring": {"element": "water", "flavor": "“Drink deep; the river owes you.”", "type": "A ROOT BY A RIVER",
+		"text": "Gain [b]{wellspring} energy[/b]. Once a turn."},
 }
 ## Each spirit as the player meets it (the select panel, the status line); {reach}, {range} and
-## {damage} are filled from the trait's numbers in Rules (trait_text).
+## {damage} are filled from the trait's numbers in Rules (trait_text); difficulty from the bots' greedy win rate
+## (D5: 60%+ easy, 40-59% medium, under 40% tricky).
 const SPIRITS := {
 	"moss": {"name": "Moss", "epithet": "the old forest", "trait": "Deep roots",
 		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves.", "difficulty": "tricky"},
@@ -198,6 +213,7 @@ func _init() -> void:
 	_zoom_note.position = Vector2(0, -30)
 	_zoom_note.size.x = FACE.x
 	_zoom_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_zoom_note.grow_vertical = Control.GROW_DIRECTION_BEGIN  # a second line goes up, never over the card
 	_zoom_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_zoom_note.add_theme_font_size_override("font_size", 14)
 	_zoom_note.add_theme_constant_override("outline_size", 6)
@@ -350,6 +366,8 @@ static func card(s: GameState, id: String) -> Dictionary:
 	var n := {"gather": Rules.gather_gain(s), "awaken": Rules.AWAKEN_ENERGY + int(Rules.A.has(s, "Lantern")), "spread": Rules.spread_reach(s),
 		"tremor": Rules.direct_damage(s, "tremor", Rules.TREMOR_DAMAGE, true), "overgrow": Rules.direct_damage(s, "overgrow", Rules.OVERGROW_DAMAGE, true), "flood": Rules.direct_damage(s, "flood", Rules.FLOOD_DAMAGE, true),
 		"undertow": Rules.arrival_resolve(s), "rockslide": Rules.direct_damage(s, "rockslide", Rules.ROCKSLIDE_DAMAGE, true),
+		"dread": Rules.DREAD_AT, "quake_range": Rules.QUAKE_RANGE,
+		"quake": Rules.direct_damage(s, "quake", Rules.QUAKE_DAMAGE, true), "wellspring": Rules.WELLSPRING_ENERGY,
 		"offer": " or ".join(names) if not names.is_empty() else "[b]none left[/b]"}
 	var c := {"title": id.capitalize(), "cost": -1, "flavor": d.flavor, "usable": false, "reason": "",
 		"type": d.type, "text": d.text.format(n)}
@@ -380,7 +398,7 @@ static func card(s: GameState, id: String) -> Dictionary:
 		if id == "spread" and s.phase == GameState.Phase.GROWTH:  # legal wants a target; ask for any
 			c.reason = "" if not Rules.targets(s, a).is_empty() else "no untouched land within %d of a root" % Rules.spread_reach(s)
 	else:
-		c.cost = Rules.cost(s, id)
+		c.cost = Rules.cost(s, id) if id not in s.used or not Rules.POWERS[id].get("once", false) else Rules.POWERS[id].cost  # a once power is never reused
 		a.target = Vector2i(1 << 20, 0)  # off the map: legal gives every refusal that comes before the target
 		c.reason = Rules.legal(s, a)
 		if c.reason == Rules.NEED_TARGET:
@@ -434,6 +452,8 @@ static func action(id: String) -> Dictionary:
 
 ## Redraws everything from the game.
 func show_game(g) -> void:
+	if _state != g.state:
+		_picker_ids = []
 	_state = g.state
 	_resolving = g.resolving
 	var s: GameState = g.state
@@ -445,6 +465,7 @@ func show_game(g) -> void:
 	for id in IDS:
 		var c := card(s, id)
 		var b: Button = cards[id]
+		(b.get_node("Art") as TextureRect).texture = _art(id)  # the game's spirit's figure
 		b.disabled = not c.usable
 		_fill(b, c)
 		b.modulate = Color.WHITE if c.usable else Color(0.5, 0.5, 0.5, 0.85)
@@ -653,6 +674,7 @@ func _show_picker() -> void:
 		_picker_note.text = "Choose one · it joins your hand and you gain %d energy · Esc to choose another growth" % (Rules.AWAKEN_ENERGY + int(Rules.A.has(_state, "Lantern")))
 	_picker.visible = _armed == "awaken" and _state != null and not _resolving
 	if not _picker.visible:
+		_picker_ids = []  # rebuilt on the next opening: the next game may be another spirit's
 		return
 	hover("")
 	var ids := Rules.offer(_state)
@@ -687,12 +709,12 @@ func hover(id: String) -> void:
 	if _resolving:
 		c.usable = false
 		c.reason = "the settlers are still moving"
-	(_zoom.get_node("Art") as TextureRect).texture = load("res://assets/cards/%s.png" % id)
+	(_zoom.get_node("Art") as TextureRect).texture = _art(id)
 	_dress(_zoom, id)
 	_fill(_zoom, c)
 	if c.usable:
 		if id == _armed:
-			_zoom_note.text = "Click a highlighted hex · click the card again to cancel"
+			_zoom_note.text = "Click a highlighted hex · card again cancels"
 		else:
 			_zoom_note.text = "Click to play" if id in INSTANT else "Click to choose a power" if id == "awaken" else "Click, then click a highlighted hex"
 		_zoom_note.add_theme_color_override("font_color", Color("cfe8b0"))
@@ -783,8 +805,8 @@ func _build_face(parent: Control, id: String) -> void:
 	art.stretch_mode = TextureRect.STRETCH_SCALE
 	art.position = ART.position
 	art.size = ART.size
-	if id != "":
-		art.texture = load("res://assets/cards/%s.png" % id)
+	if id != "" and _state != null:
+		art.texture = _art(id)
 	parent.add_child(art)
 	var frame := TextureRect.new()
 	frame.name = "Frame"
@@ -823,6 +845,11 @@ func _build_face(parent: Control, id: String) -> void:
 	for n in parent.get_children():
 		if n is Control:
 			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+## Card id's art with the current game's spirit in it.
+func _art(id: String) -> Texture2D:
+	return card_art(_state.spirit, id)
 
 
 ## Until an unlockable spirit has its own set, borrow its Classic mentor's figure.

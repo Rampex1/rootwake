@@ -38,13 +38,20 @@ const REUSE_COST := 1  # each extra use of a power in a turn costs this much mor
 const SCAR_LOSE_PER := 5  # lose when SCAR_LOSE_PER * scars >= land (5 = 20%)
 const POWERS := {"tremor": {"cost": 1, "reach": RANGE}, "overgrow": {"cost": 2, "reach": RANGE},
 	"mist": {"cost": 1, "reach": RANGE}, "flood": {"cost": 3, "reach": RANGE}, "thicket": {"cost": 1, "reach": RANGE},
-	"undertow": {"cost": 1, "reach": 4}, "rockslide": {"cost": 2, "reach": RANGE}}  # every power; reach: hexes from a root
+	"undertow": {"cost": 1, "reach": 4}, "rockslide": {"cost": 2, "reach": RANGE}, "wisp": {"cost": 1, "reach": RANGE},
+	"dread": {"cost": 2, "reach": RANGE}, "regrow": {"cost": 2, "reach": RANGE}, "windseed": {"cost": 2, "reach": 3},
+	"quake": {"cost": 2, "reach": RANGE}, "squall": {"cost": 2, "reach": 4},
+	"wellspring": {"cost": 1, "reach": RANGE, "once": true}}  # every power; reach: hexes from a root; once: once a turn
 const TREMOR_DAMAGE := 2
 const FLOOD_DAMAGE := 2
 const OVERGROW_DAMAGE := 1
 const ROCKSLIDE_DAMAGE := 1
 const THICKET_TURNS := 1  # a Thicket played on turn T holds while turn <= T + this (two settlers' turns)
 const SHAKEN_RESOLVE := 3  # an Undertow-shaken landing's town arrives with this resolve
+const DREAD_AT := 3  # Dread drives off a town at this resolve or less
+const QUAKE_RANGE := 2  # Quake shakes every town whose home is this close to the target
+const QUAKE_DAMAGE := 1
+const WELLSPRING_ENERGY := 3
 const NEED_TARGET := "target a hex on the map"  # legal's first refusal that depends on the target (hud.gd relies on it)
 const NEED_PICK := "choose a power to awaken"  # Awaken without a pick (hud.gd relies on it)
 
@@ -100,11 +107,18 @@ static func rng(seed: int, turn: int, purpose: String, id: int) -> RandomNumberG
 	return r
 
 
+# Unmarked v2 recordings shuffled exactly this pool. Adding candidates changes
+# Fisher-Yates draws even when none of the recorded picks is a new power.
+const LEGACY_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]
+
+
 ## The powers Awaken offers now: up to OFFER of those not owned, fixed by (seed, turn, powers owned),
 ## so undo and reloading show the same ones.
 static func offer(s: GameState) -> Array[String]:
 	var pool: Array[String] = []
 	for id in POWERS:
+		if s.legacy_draft and id not in LEGACY_POWERS:
+			continue
 		if not id in s.powers:
 			pool.append(id)
 	pool.sort()
@@ -518,6 +532,8 @@ static func legal(s: GameState, a: Dictionary) -> String:
 	var id := str(a.get("id", ""))
 	if not id in s.powers:
 		return "%s is not awakened" % id
+	if POWERS.get(id, {}).get("once", false) and id in s.used:
+		return "once a turn"
 	if cost(s, id) > s.energy:
 		return "not enough energy"
 	if not c is Vector2i or not m.terrain.has(c):
@@ -563,7 +579,62 @@ static func legal(s: GameState, a: Dictionary) -> String:
 			return "already shaken" if l.has("resolve") else ""
 		"rockslide":
 			return "" if m.terrain.get(c) == T.HILLS else "rockslide targets hills"
+		"wisp":
+			return "" if wisp_town(s, c) != null else "wisp leads a town's settlers to other land they could work"
+		"dread":
+			var t: Variant = _town_at(s, c)
+			if t == null:
+				return "dread targets a town"
+			if t.get("citadel", false) and Expedition.shielded(s, t, A.waves(s, WAVES).size()):
+				return "the Iron Capital is shielded"
+			return "" if t.resolve <= DREAD_AT else "only a town at %d resolve or less flees" % DREAD_AT
+		"regrow":
+			return "" if m.surface[c] == MapData.Surface.SCARRED else "regrow targets scarred land"
+		"windseed":
+			if not is_soil(m, c) or m.surface[c] != MapData.Surface.NATURAL or m.improvements.has(c):
+				return "windseed targets untouched forest, meadow or hills"
+			return "already rooted" if s.roots.has(c) else ""
+		"quake":
+			return "" if m.terrain[c] != T.OCEAN else "quake targets land"
+		"squall":
+			if _landing_at(s, c) == null:
+				return "squall targets a landing"
+			return "" if squall_to(s, c) != null else "nowhere to blow it"
+		"wellspring":
+			return "" if s.roots.has(c) and m.rivers.touches(c) else "wellspring draws from a rooted hex by a river"
 	return "unknown power"
+
+
+## Squall: where the landing at c is blown: the legal landing hex farthest from its closest root
+## (not c, not another landing's, and spaced from the other landings if there are any; ties: lowest),
+## or null if none is farther from the roots than c.
+static func squall_to(s: GameState, c: Vector2i) -> Variant:
+	var others: Array = s.landings.map(func(l): return l.hex).filter(func(h): return h != c)
+	var keys: Array = s.map.terrain.keys()
+	keys.sort()
+	var best: Variant = null
+	var far := _root_distance(s, c)
+	for h in keys:
+		if h != c and not h in others and legal_landing(s, h) \
+				and others.all(func(o): return Hex.distance(h, o) >= LANDING_SPACING) and _root_distance(s, h) > far:
+			best = h
+			far = _root_distance(s, h)
+	return best
+
+
+static func _root_distance(s: GameState, c: Vector2i) -> int:
+	var d := 1 << 20
+	for r in s.roots:
+		d = mini(d, Hex.distance(r, c))
+	return d
+
+
+## Wisp: the lowest-id live, non-idle town that could work hex c instead of its current target, or null.
+static func wisp_town(s: GameState, c: Vector2i) -> Variant:
+	for t in s.towns:
+		if t.alive and t.intent.kind != IDLE and t.intent.target != c and c in candidates(s, t, t.intent.kind):
+			return t
+	return null
 
 
 ## Every hex `a` (an action without a target) could legally target now, sorted.
@@ -657,11 +728,6 @@ static func apply(s: GameState, a: Dictionary) -> void:
 	s.energy -= cost(s, a.id)
 	s.used.append(a.id)
 	s.events.append("%s on %s" % [a.id, c])
-	var regrowth := []
-	if a.id == "regrow" and A.revised(s):
-		for cell in [c] + Hex.neighbors(c):
-			if m.surface.get(cell) == MapData.Surface.SCARRED:
-				regrowth.append(cell)
 	var path := A.evolution(s, a.id)
 	match a.id:
 		"tremor":
@@ -731,9 +797,32 @@ static func apply(s: GameState, a: Dictionary) -> void:
 				A.energy(s, 2)
 			if A.passive(s) == "gale":
 				_redirect(s, landing)
-	for cell in regrowth:
-		if m.surface[cell] == MapData.Surface.NATURAL:
-			restored(s, cell, true)
+		"wisp":
+			var t: Dictionary = wisp_town(s, c)
+			t.intent.target = c
+			s.events.append("wisp leads town %d" % t.id)
+		"dread":
+			var t: Dictionary = _town_at(s, c)
+			leave(s, t)
+			if A.passive(s) == "cairn" or A.has(s, "Earth's Wrath"):
+				_aftershock(s, t)
+		"regrow":  # the scar and every scarred neighbour grow wild
+			for h in [c] + Hex.neighbors(c):
+				if m.surface.get(h) == MapData.Surface.SCARRED:
+					m.clear_improvement(h, MapData.Surface.NATURAL)
+					restored(s, h, true)
+		"windseed":
+			s.roots[c] = true
+		"quake":  # every town near the target shakes, in id order
+			for t in s.towns:
+				if t.alive and Hex.distance(t.home, c) <= QUAKE_RANGE:
+					damage(s, t, direct_damage(s, a.id, QUAKE_DAMAGE))
+		"squall":
+			var to: Vector2i = squall_to(s, c)
+			_landing_at(s, c).hex = to
+			s.events.append("squall blows the landing to %s" % to)
+		"wellspring":
+			A.energy(s, WELLSPRING_ENERGY)
 	if A.storm(s):
 		s.events.append("Stormcaller strikes every town")
 		for town in s.towns:

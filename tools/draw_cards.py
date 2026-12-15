@@ -1,9 +1,11 @@
-"""Draws the card art: writes art/cards/*.svg (one picture of the spirit per card, and one frame per element).
+"""Draws the card art: writes art/cards/<spirit>/*.svg (each card's scene with that spirit's figure), one frame
+per element (art/cards/frame_*.svg) and the select-screen portraits (art/spirits/*.svg).
     python3 tools/draw_cards.py art/cards && sh tools/bake_cards.sh && godot --headless --import
 The text (name, cost, rules, flavor, number) is drawn by the HUD over the frame; nothing here is card rules."""
-import math, os, random, sys
+import math, os, random, subprocess, sys
 
 OUT = sys.argv[1]
+FIG = sys.argv[2] if len(sys.argv) > 2 else "moss"  # whose figure the scenes show
 W, H = 264, 208  # art window, in frame units (baked at 2x)
 
 DEFS = f"""
@@ -39,6 +41,8 @@ DEFS = f"""
   <feDisplacementMap in="SourceGraphic" in2="n" scale="7" xChannelSelector="R" yChannelSelector="G"/></filter>
 <filter id="wobble" x="-30%" y="-10%" width="160%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="2" seed="6" result="n"/>
   <feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="pour" x="-30%" y="-10%" width="160%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.035 0.08" numOctaves="2" seed="9" result="n"/>
+  <feDisplacementMap in="SourceGraphic" in2="n" scale="10" xChannelSelector="R" yChannelSelector="G"/></filter>
 <filter id="paint" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.06" numOctaves="3" seed="2" result="n"/>
   <feDisplacementMap in="SourceGraphic" in2="n" scale="2.5" xChannelSelector="R" yChannelSelector="G"/></filter>
 <filter id="fog" x="-30%" y="-60%" width="160%" height="220%"><feTurbulence type="fractalNoise" baseFrequency="0.02 0.06" numOctaves="4" seed="7" result="n"/>
@@ -89,8 +93,150 @@ RUNES = {
 }
 
 
-def spirit(x, y, s, pose, element, eyes=1.0, light="right", rim="#d8eeff", rune_col="#9fe0ff", ident=""):
-    """The island spirit: bark body with a moss mantle, leafy antlers, ember eyes, a glowing rune of the
+def spirit(*a, **k):
+    """The figure of the spirit the cards are drawn for (FIG)."""
+    return {"moss": moss, "tide": tide, "cairn": cairn}[FIG](*a, **k)
+
+
+def _shade(light, rim):
+    """A left-to-right shading gradient for a figure lit from `light` with a `rim` colour: (id, svg)."""
+    sh = {"right": ("0.55", "0", "0.12", "0.55"), "left": ("0.55", "0", "0.12", "0.55"), "back": ("0.45", "0.15", "0", "0.25")}[light]
+    flip = ' gradientTransform="translate(1 0) scale(-1 1)"' if light == "left" else ''
+    gid = f"shade{R.randint(0, 1 << 30)}"  # one draw from R per figure, so the scene around it is the same for every spirit
+    return gid, (f'<linearGradient id="{gid}" x1="0" y1="0" x2="1" y2="0"{flip}><stop offset="0" stop-color="#000" stop-opacity="{sh[0]}"/>'
+                 f'<stop offset="0.45" stop-color="#000" stop-opacity="{sh[1]}"/><stop offset="0.8" stop-color="{rim}" stop-opacity="{sh[2]}"/>'
+                 f'<stop offset="1" stop-color="{rim}" stop-opacity="{sh[3]}"/></linearGradient>')
+
+
+def _arm_at(arm, t):
+    """The point at t along an ARMS arm's first curve (its outer edge, from the shoulder)."""
+    n = [float(v) for v in arm.replace("M", " ").replace("C", " ").split()[:8]]
+    p = [(n[0], n[1]), (n[2], n[3]), (n[4], n[5]), (n[6], n[7])]
+    u = 1 - t
+    return tuple(u**3 * a + 3 * u * u * t * b + 3 * u * t * t * c + t**3 * d for a, b, c, d in zip(*p))
+
+
+def _rune(element, rune_col, y=-81):
+    return (f'<circle cx="0" cy="{y}" r="12" fill="{rune_col}" opacity="0.55" filter="url(#glowBig)"/>'
+            f'<g transform="translate(0 {y + 81})" fill="none" stroke="#fffbea" stroke-width="1.3" stroke-linecap="round" opacity="0.95">{RUNES[element]}</g>')
+
+
+def tide(x, y, s, pose, element, eyes=1.0, light="right", rim="#d8eeff", rune_col="#9fe0ff", ident=""):
+    """Tide: a figure of moving water, a wave curling over its head, foam at the shoulders, eyes like sea
+    light, drips from its hands and a swirl of water for feet; same poses and lighting as Moss's."""
+    la, lh, ra, rh = ARMS[pose]
+    q = random.Random(f"tide{x}{y}{pose}")
+    g = f'<g transform="translate({x} {y}) scale({s})"' + (f' id="{ident}"' if ident else '') + '>'
+    gid, grad = _shade(light, rim)
+    g += grad + ('<linearGradient id="tideBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c4ecff"/>'
+                 '<stop offset="0.35" stop-color="#4c9fd2"/><stop offset="1" stop-color="#174c78"/></linearGradient>')
+    lit_x = -1 if light == "left" else 1
+    # the swirl it stands in
+    g += '<ellipse cx="0" cy="4" rx="50" ry="8" fill="#5fb4e6" opacity="0.45"/>'
+    g += '<path filter="url(#foam)" fill="none" stroke="#eaf8ff" stroke-width="2" stroke-linecap="round" opacity="0.8" d="M-46 5 C-30 -2 -14 10 0 3 C14 -4 30 10 46 3 M-28 10 C-14 6 -4 13 10 9"/>'
+    for arm in (la, ra):
+        g += f'<path d="{arm}" fill="url(#tideBody)" filter="url(#pour)" opacity="0.92"/><path d="{arm}" fill="url(#{gid})" opacity="0.6"/>'
+        g += f'<path d="{arm}" fill="#fff" filter="url(#ripple)" opacity="0.2"/>'
+    g += f'<path d="{TORSO}" fill="url(#tideBody)" filter="url(#pour)" opacity="0.94"/><path d="{TORSO}" fill="url(#{gid})"/>'
+    g += f'<path d="{TORSO}" fill="#fff" filter="url(#ripple)" opacity="0.22"/>'
+    # water pouring out of its base into the swirl
+    g += '<path fill="url(#tideBody)" filter="url(#pour)" opacity="0.9" d="M-22 -14 C-26 -4 -36 2 -50 4 C-38 8 -24 8 -14 2 C-6 6 6 6 14 2 C24 8 38 8 50 4 C36 2 26 -4 22 -14Z"/>'
+    g += '<path filter="url(#foam)" fill="none" stroke="#f2fbff" stroke-width="1.4" opacity="0.75" d="M-46 4 C-34 1 -26 -3 -21 -10 M46 4 C34 1 26 -3 21 -10"/>'
+    # currents rising through the body
+    g += '<path fill="none" stroke="#e6f7ff" stroke-width="1.2" stroke-linecap="round" opacity="0.55" d="M-10 -4 C-14 -30 -4 -50 -10 -76 C-13 -90 -8 -100 -12 -108 M6 -6 C10 -34 2 -56 8 -80 C10 -92 6 -100 10 -110 M-2 -30 C2 -46 -2 -60 1 -70"/>'
+    sides = ["right", "left"] if light == "back" else [light]
+    for side in sides:
+        m = "" if side == "right" else ' transform="scale(-1 1)"'
+        g += f'<path d="{RIM}"{m} fill="none" stroke="{rim}" stroke-width="1.6" opacity="{0.55 if light == "back" else 0.9}"/>'
+    # spray and drips from the hands
+    for hx, hy in (lh, rh):
+        g += f'<circle cx="{hx}" cy="{hy}" r="7" fill="#bfe9ff" opacity="0.5" filter="url(#glow)"/>'
+        for k in range(4):
+            dx, dy = q.uniform(-7, 7), q.uniform(6, 26)
+            g += f'<path d="M{hx+dx:.1f} {hy+dy-3:.1f} c1.6 2 2.2 3 2.2 4 a2.2 2.2 0 0 1 -4.4 0 c0 -1 .6 -2 2.2 -4z" fill="#d8f3ff" opacity="{q.uniform(0.5, 0.9):.2f}"/>'
+        for k in range(3):
+            a = q.uniform(0, 2 * math.pi)
+            g += f'<circle cx="{hx + 9*math.cos(a):.1f}" cy="{hy + 9*math.sin(a):.1f}" r="1.4" fill="#f2fbff" opacity="0.8"/>'
+    # foam collar
+    g += '<path filter="url(#foam)" fill="#eef9ff" opacity="0.85" d="M-32 -92 C-28 -112 -12 -118 0 -116 C12 -118 28 -112 32 -92 C24 -100 14 -103 0 -102 C-14 -103 -24 -100 -32 -92Z"/>'
+    # kelp hanging from the collar
+    for kx, ky, l in ((-28, -96, 22), (-18, -102, 30), (-8, -103, 18), (9, -103, 24), (19, -101, 32), (28, -96, 20)):
+        g += f'<path d="M{kx} {ky} c3 {l*0.3:.1f} -3 {l*0.6:.1f} 1 {l}" fill="none" stroke="#4f7a3a" stroke-width="2" stroke-linecap="round" opacity="0.9"/>'
+    # the wave curling over its head
+    g += f'<g transform="scale({lit_x} 1)"><path fill="url(#tideBody)" filter="url(#wobble)" d="M-16 -140 C-24 -166 -6 -192 20 -186 C36 -182 40 -166 30 -160 C22 -156 16 -163 21 -168 C12 -172 2 -164 4 -144Z"/>'
+    g += '<path filter="url(#foam)" fill="none" stroke="#f4fcff" stroke-width="2.4" stroke-linecap="round" d="M-18 -160 C-14 -180 6 -190 22 -186 C34 -182 38 -168 31 -161"/>'
+    g += '<path fill="none" stroke="#ffffff" stroke-width="1" opacity="0.7" d="M-10 -150 C-10 -166 2 -178 16 -178"/></g>'
+    # hood, face, eyes
+    g += '<path fill="#123a5e" d="M-19 -108 C-25 -128 -15 -148 0 -151 C15 -148 25 -128 19 -108Z"/>'
+    g += f'<path transform="scale({lit_x} 1)" fill="none" stroke="{rim}" stroke-width="1.1" opacity="0.8" d="M3 -150 C15 -147 25 -128 19 -108"/>'
+    g += '<path fill="#2e6f9e" d="M-9 -129 C-8 -138 8 -138 9 -129 C10 -121 5 -115 0 -113 C-5 -115 -10 -121 -9 -129Z"/>'
+    g += f'<path transform="scale({-lit_x} 1)" fill="#000" opacity="0.3" d="M-9 -129 C-8 -138 0 -138 0 -138 L0 -113 C-5 -115 -10 -121 -9 -129Z"/>'
+    for ex in (-4.6, 4.6):
+        g += f'<circle cx="{ex}" cy="-127" r="{4+2*eyes}" fill="#7fe6ff" opacity="0.85" filter="url(#glow)"/><circle cx="{ex}" cy="-127" r="{1.5+0.5*eyes}" fill="#f4feff"/>'
+    return g + _rune(element, rune_col) + '</g>'
+
+
+def cairn(x, y, s, pose, element, eyes=1.0, light="right", rim="#d8eeff", rune_col="#9fe0ff", ident=""):
+    """Cairn: a figure of stacked stone, moss on its ledges, embers glowing in the seams, a crown of
+    balanced pebbles and a slit of light for a face; same poses and lighting as Moss's."""
+    la, lh, ra, rh = ARMS[pose]
+    q = random.Random(f"cairn{x}{y}{pose}")
+    g = f'<g transform="translate({x} {y}) scale({s})"' + (f' id="{ident}"' if ident else '') + '>'
+    gid, grad = _shade(light, rim)
+    g += grad + ('<radialGradient id="stone" cx="0.4" cy="0.3" r="0.8"><stop offset="0" stop-color="#9c938a"/>'
+                 '<stop offset="0.6" stop-color="#6b625a"/><stop offset="1" stop-color="#3a342f"/></radialGradient>')
+    lit_x = -1 if light == "left" else 1
+
+    def stone(cx, cy, rx, ry, rot=0.0, moss=False):
+        t = f' transform="rotate({rot:.1f} {cx:.1f} {cy:.1f})"'
+        out = f'<ellipse cx="{cx:.1f}" cy="{cy:.1f}" rx="{rx:.1f}" ry="{ry:.1f}"{t} fill="url(#stone)" filter="url(#rockTex)"/>'
+        out += f'<ellipse cx="{cx:.1f}" cy="{cy:.1f}" rx="{rx:.1f}" ry="{ry:.1f}"{t} fill="url(#{gid})" opacity="0.8"/>'
+        out += f'<path d="M{cx - rx*0.8:.1f} {cy + ry*0.55:.1f} Q{cx:.1f} {cy + ry*1.05:.1f} {cx + rx*0.8:.1f} {cy + ry*0.55:.1f}"{t} fill="none" stroke="#1a1512" stroke-width="1.2" opacity="0.6"/>'
+        if moss:
+            out += f'<path{t} filter="url(#mossTex)" fill="#55753c" d="M{cx - rx*0.7:.1f} {cy - ry*0.55:.1f} Q{cx:.1f} {cy - ry*1.25:.1f} {cx + rx*0.6:.1f} {cy - ry*0.6:.1f} Q{cx:.1f} {cy - ry*0.75:.1f} {cx - rx*0.7:.1f} {cy - ry*0.55:.1f}Z"/>'
+        return out
+
+    def seam(cy, w):
+        return (f'<path d="M{-w} {cy} Q0 {cy + 3} {w} {cy}" fill="none" stroke="#ffb347" stroke-width="3" opacity="0.7" filter="url(#glow)"/>'
+                f'<path d="M{-w} {cy} Q0 {cy + 3} {w} {cy}" fill="none" stroke="#ffe2a8" stroke-width="0.9"/>')
+
+    # the boulder it stands on, and pebbles
+    g += '<ellipse cx="0" cy="3" rx="44" ry="6" fill="#000" opacity="0.3"/>'
+    for px, py, r in ((-40, 4, 4), (-30, 7, 3), (36, 5, 4.5), (46, 8, 2.5)):
+        g += stone(px, py, r * 1.3, r)
+    # arms: stones along each arm, a fist of pebbles at the hand
+    for arm, (hx, hy) in ((la, lh), (ra, rh)):
+        for t, r in ((0.15, 10), (0.45, 8.5), (0.75, 7.5)):
+            ax, ay = _arm_at(arm, t)
+            g += stone(ax, ay, r, r * 0.8, q.uniform(-30, 30), moss=(t == 0.15))
+        g += stone(hx, hy, 7, 6, q.uniform(-20, 20))
+        for k in range(3):
+            a = math.atan2(hy + 100, hx - (26 if hx > 0 else -26)) + (k - 1) * 0.55
+            g += stone(hx + 8 * math.cos(a), hy + 8 * math.sin(a), 2.6, 2.1)
+    # the stack
+    for cx, cy, rx, ry, rot, m in ((0, -12, 27, 13, 3, False), (-2, -36, 23, 12, -4, True), (1, -59, 20, 12, 5, False),
+                                   (0, -84, 25, 14, -2, True), (0, -104, 31, 9, 2, True)):
+        g += stone(cx, cy, rx, ry, rot, m)
+    for cy, w in ((-25, 16), (-48, 13), (-71, 13), (-96, 17)):
+        g += seam(cy, w)
+    sides = ["right", "left"] if light == "back" else [light]
+    for side in sides:
+        m = "" if side == "right" else ' transform="scale(-1 1)"'
+        g += f'<path{m} fill="none" stroke="{rim}" stroke-width="1.5" opacity="{0.5 if light == "back" else 0.85}" d="M26 -16 C27 -10 25 -4 22 -1 M24 -40 C24 -34 22 -28 19 -26 M20 -63 C21 -57 19 -51 16 -49 M25 -88 C25 -82 23 -76 20 -73 M30 -106 C31 -102 29 -99 26 -97"/>'
+    # the head stone, its slit face, and a crown of balanced pebbles
+    g += stone(0, -128, 15, 17, 0)
+    g += '<path d="M-10 -128 Q0 -122 10 -128 L10 -125 Q0 -119 -10 -125Z" fill="#1a1210"/>'
+    for ex in (-4.6, 4.6):
+        g += f'<ellipse cx="{ex}" cy="-126" rx="{3.5+1.5*eyes}" ry="{1.6+0.6*eyes}" fill="#ffb347" opacity="0.85" filter="url(#glow)"/><ellipse cx="{ex}" cy="-126" rx="{1.8+0.4*eyes}" ry="0.9" fill="#fff6d0"/>'
+    g += f'<path transform="scale({lit_x} 1)" fill="none" stroke="{rim}" stroke-width="1.1" opacity="0.8" d="M8 -143 C14 -139 16 -130 14 -120"/>'
+    for cx, cy, rx, ry, rot in ((1, -150, 9, 5, -6), (-1, -160, 6.5, 4, 8), (1, -168, 4.5, 3, -4)):
+        g += stone(cx, cy, rx, ry, rot, moss=(cy == -150))
+    g += '<path d="M-3 -171 q1 -6 3 -8 M2 -171 q1 -5 4 -6" stroke="#7fae52" stroke-width="1.4" fill="none" stroke-linecap="round"/>'
+    return g + _rune(element, rune_col, -84) + '</g>'
+
+
+def moss(x, y, s, pose, element, eyes=1.0, light="right", rim="#d8eeff", rune_col="#9fe0ff", ident=""):
+    """Moss, the island spirit: bark body with a moss mantle, leafy antlers, ember eyes, a glowing rune of the
     card's element on its chest; lit from `light` (right, left, back) with a `rim` colour."""
     la, lh, ra, rh = ARMS[pose]
     g = f'<g transform="translate({x} {y}) scale({s})"' + (f' id="{ident}"' if ident else '') + '>'
@@ -495,6 +641,221 @@ SCENES["rockslide"] = (
     + finish())
 
 
+
+def settler(x, y, s=1.0, col="#1a1614", lamp=False):
+    """A small settler silhouette walking right; `lamp`: a lantern in hand."""
+    g = (f'<g transform="translate({x} {y}) scale({s})" fill="{col}"><circle cx="0" cy="-15" r="2.6"/>'
+         '<path d="M-2.6 -12 L2.6 -12 L3.4 -3 L1.6 -3 L2.4 0 L0.8 0 L0 -3 L-0.8 0 L-2.4 0 L-1.6 -3 L-3.4 -3Z"/>'
+         '<path d="M2.4 -10 L5.4 -6" stroke="' + col + '" stroke-width="1.1"/></g>')
+    if lamp:
+        g += f'<circle cx="{x+5.6*s:.1f}" cy="{y-5.4*s:.1f}" r="{4*s:.1f}" fill="#ffcf7a" opacity="0.5" filter="url(#glow)"/><circle cx="{x+5.6*s:.1f}" cy="{y-5.4*s:.1f}" r="{1*s:.1f}" fill="#fff0c0"/>'
+    return g
+
+
+def cart(x, y, s=1.0):
+    return (f'<g transform="translate({x} {y}) scale({s})"><rect x="-10" y="-9" width="20" height="6" fill="#5a3f2d"/>'
+            '<path d="M-9 -9 C-6 -16 6 -16 9 -9Z" fill="#cbbd9e"/><path d="M10 -6 L18 -4" stroke="#3a2a1f" stroke-width="1.2"/>'
+            '<circle cx="-5" cy="-2" r="3" fill="none" stroke="#2a1c14" stroke-width="1.4"/><circle cx="5" cy="-2" r="3" fill="none" stroke="#2a1c14" stroke-width="1.4"/></g>')
+
+
+# Wisp: a foggy night; a pale light drifts off the path and the settlers follow it into the marsh.
+SCENES["wisp"] = (
+    sky([(0, "#0c1226"), (0.55, "#26304e"), (1, "#46506c")])
+    + clouds("#151b33", "#aab4dc", 83, h=100, lit_op=0.45, cover=-1.15)
+    + '<g filter="url(#blur1)"><path fill="#323b58" d="M-5 118 C40 104 90 108 140 114 C190 106 230 104 270 110 V150 H-5Z"/>'
+    + pines(range(-2, 270, 9), 118, 0.6, "#262e48") + '</g>'
+    + '<path fill="#2a3436" d="M-5 146 C60 138 170 136 270 142 V215 H-5Z"/>'
+    + '<path fill="#5a5040" opacity="0.8" d="M200 215 C190 186 176 164 160 146 L168 146 C186 164 204 186 222 215Z"/>'  # the path they leave
+    + '<path fill="#3a4a4a" opacity="0.7" d="M30 182 C60 172 110 176 130 186 C110 196 50 198 30 182Z"/>'  # marsh water
+    + '<path fill="#9fb8c8" opacity="0.25" d="M40 184 C70 178 104 180 122 186"/>'
+    + house(176, 140, 0.7) + house(196, 136, 0.6, 0, "#7d3a2c")
+    + settler(150, 176, 1.1, lamp=True) + settler(166, 184, 1.2) + settler(182, 194, 1.3, lamp=True)
+    + '<path d="M182 186 C150 178 120 162 92 150" fill="none" stroke="#d8f0ff" stroke-width="1" stroke-dasharray="2 6" opacity="0.6"/>'
+    + '<circle cx="88" cy="146" r="22" fill="#bfe6ff" opacity="0.35" filter="url(#glowBig)"/><circle cx="88" cy="146" r="7" fill="#e8f8ff" opacity="0.8" filter="url(#glow)"/><circle cx="88" cy="146" r="3" fill="#ffffff"/>'
+    + motes([(98, 154, 1.0), (108, 158, 0.8), (118, 162, 0.7), (76, 140, 0.8)], "#cfeeff", "#ffffff")
+    + spirit(40, 176, 0.72, "reach", "mist", light="right", rim="#e6e8ff", rune_col="#c8ccff")
+    + '<g filter="url(#fog)" fill="#d4daf0"><path opacity="0.5" d="M-10 160 C40 150 100 156 160 166 C200 172 240 170 270 168 L270 200 C200 204 120 200 -10 196Z"/>'
+    + '<path opacity="0.35" d="M60 120 C100 110 160 118 220 126 L220 140 C160 136 100 132 60 134Z"/></g>'
+    + finish())
+
+# Dread: a village at dusk under a vast shadow with ember eyes; the settlers flee with their carts.
+SCENES["dread"] = (
+    sky([(0, "#1a1424"), (0.5, "#4a2e3e"), (0.85, "#a0504a"), (1, "#d07a5a")])
+    + clouds("#24182a", "#e0907a", 59, h=110, lit_op=0.55)
+    + '<g opacity="0.85">' + spirit(132, 250, 1.55, "raise", "mist", eyes=3.0, light="back", rim="#e0907a", rune_col="#c8ccff") + '</g>'
+    + '<rect width="264" height="208" fill="#120c16" opacity="0.62"/>'
+    + "".join(f'<circle cx="{132 + ex * 1.55:.1f}" cy="{250 - 127 * 1.55:.1f}" r="9" fill="#ff8a3c" opacity="0.55" filter="url(#glow)"/><circle cx="{132 + ex * 1.55:.1f}" cy="{250 - 127 * 1.55:.1f}" r="2.6" fill="#ffe0b0"/>' for ex in (-4.6, 4.6))
+    + '<path fill="#2a2228" d="M-5 150 C60 142 170 142 270 148 V215 H-5Z"/>'
+    + house(70, 160, 1.1, 0, "#7d3a2c", lit=False) + house(98, 154, 0.9, 0, "#9c3a2c", lit=False) + house(124, 162, 1.15, -4, "#7d3a2c", lit=False)
+    + '<path fill="#4a3a34" opacity="0.8" d="M140 215 C160 190 196 172 270 168 L270 178 C206 182 172 196 156 215Z"/>'
+    + cart(176, 186, 1.2) + settler(196, 186, 1.2) + settler(214, 180, 1.1) + cart(236, 176, 1.0) + settler(254, 174, 1.0)
+    + settler(158, 194, 1.3)
+    + "".join(f'<path d="M{x} {y} q6 -3 12 0" fill="none" stroke="#c8a090" stroke-width="0.8" opacity="0.5"/>' for x, y in [(160, 188), (200, 182), (240, 172)])
+    + motes([(rnd(40, 220), rnd(40, 140), rnd(0.6, 1.2)) for _ in range(10)], "#3a2a44", "#8a7aa0")
+    + finish())
+
+# Regrow: scarred grey ground; where the spirit's hands touch it, green runs out in a ring and blooms.
+SCENES["regrow"] = (
+    sky([(0, "#1e2a3a"), (0.5, "#4a5a6a"), (1, "#a8a090")])
+    + clouds("#2a3444", "#d8d0b8", 67, h=100, lit_op=0.5)
+    + '<g filter="url(#blur1)"><path fill="#5a5c5a" d="M-5 112 C50 100 110 104 160 110 C200 104 240 102 270 106 V140 H-5Z"/></g>'
+    + '<path fill="#7a7468" filter="url(#soilTex)" d="M-5 132 C70 124 180 124 270 130 V215 H-5Z"/>'
+    + "".join(f'<path d="M{x} {y} l{rnd(-10, 10):.0f} {rnd(4, 9):.0f} l{rnd(-8, 8):.0f} {rnd(3, 7):.0f}" fill="none" stroke="#4a443e" stroke-width="1.1"/>' for x, y in [(20, 150), (40, 190), (220, 150), (244, 186), (200, 200), (30, 170), (250, 160)])
+    + '<ellipse cx="132" cy="178" rx="96" ry="26" fill="#4f8a34" filter="url(#grassTex)"/>'
+    + '<ellipse cx="132" cy="178" rx="96" ry="26" fill="none" stroke="#c8f08a" stroke-width="3" opacity="0.6" filter="url(#glow)"/>'
+    + '<ellipse cx="132" cy="178" rx="70" ry="18" fill="#6aa040" opacity="0.7" filter="url(#grassTex)"/>'
+    + blades(50, 214, 164, 198, 150, ["#6f9a3a", "#8aae4a", "#a6d070"])
+    + "".join(f'<g><circle cx="{x}" cy="{y}" r="2.4" fill="{c}"/><circle cx="{x}" cy="{y}" r="5" fill="{c}" opacity="0.35" filter="url(#glow)"/></g>'
+              for x, y, c in [(70, 182, "#f6a8c8"), (96, 192, "#fff1f6"), (180, 190, "#f6a8c8"), (196, 176, "#ffe08a"), (60, 172, "#ffe08a"), (160, 196, "#fff1f6"), (206, 186, "#f6a8c8")])
+    + spirit(132, 172, 0.82, "down", "bloom", light="back", rim="#c8f08a", rune_col="#f6a8c8")
+    + motes([(rnd(50, 214), rnd(150, 196), rnd(0.7, 1.3)) for _ in range(14)], "#c8f08a", "#f4ffe0")
+    + finish())
+
+# Windseed: a meadow at sunrise; the spirit blows a stream of glowing seeds, and far off a sapling takes root.
+SCENES["windseed"] = (
+    sky([(0, "#2a3a5a"), (0.5, "#8a8aa0"), (0.85, "#f0b880"), (1, "#f8d898")])
+    + clouds("#4a5070", "#ffe0b0", 47, h=100, lit_op=0.7)
+    + orb(40, 112, 14, "#fff0c0", halo=70, halo_op=0.85)
+    + '<g filter="url(#blur1)"><path fill="#7d8090" d="M-5 116 C50 104 120 108 170 114 C210 106 240 104 270 110 V140 H-5Z"/></g>'
+    + '<path fill="#7a9a4a" filter="url(#grassTex)" d="M-5 136 C70 126 180 126 270 132 V215 H-5Z"/>'
+    + '<path fill="#8aae55" filter="url(#grassTex)" d="M-5 170 C80 162 190 162 270 168 V215 H-5Z"/>'
+    + spirit(56, 184, 0.86, "reach", "bloom", light="left", rim="#ffe0b0", rune_col="#f6a8c8")
+    + "".join(f'<path d="{d}" fill="none" stroke="#fff0c0" stroke-width="1" opacity="0.5" stroke-dasharray="1 5"/>' for d in ["M150 96 C180 90 200 100 224 120", "M150 100 C176 110 196 124 226 134"])
+    + "".join(f'<g transform="translate({x:.0f} {y:.0f}) rotate({r:.0f})"><path d="M0 0 L0 -5" stroke="#fff6d8" stroke-width="0.6"/>'
+              + "".join(f'<path d="M0 -5 l{2.6*math.cos(k*0.9-2.2):.1f} {2.6*math.sin(k*0.9-2.2):.1f}" stroke="#fffbe8" stroke-width="0.5"/>' for k in range(6))
+              + '<circle cy="-5" r="3" fill="#ffe8a8" opacity="0.4" filter="url(#glow)"/></g>'
+              for x, y, r in [(150 + i * 9 + rnd(-4, 4), 100 + i * 3.2 + rnd(-8, 8), rnd(-30, 30)) for i in range(10)])
+    + '<g><path d="M232 140 L232 126" stroke="#4a6a2a" stroke-width="1.8"/><ellipse cx="228" cy="126" rx="5" ry="2.4" fill="#a6d060"/><ellipse cx="236" cy="122" rx="5" ry="2.4" fill="#bde070"/>'
+    + '<path d="M232 140 C226 146 220 150 212 152 M232 140 C238 146 244 150 252 152 M232 140 L232 152" fill="none" stroke="#ffb347" stroke-width="1.2" opacity="0.8"/>'
+    + '<circle cx="232" cy="130" r="12" fill="#ffe08a" opacity="0.35" filter="url(#glow)"/></g>'
+    + blades(-5, 270, 160, 206, 200, ["#6f9a3a", "#8aae4a", "#a6c060"])
+    + finish())
+
+
+# Quake: dusk over a valley; the spirit stamps and the ground cracks in glowing rings that reach three villages.
+SCENES["quake"] = (
+    sky([(0, "#1a1a34"), (0.5, "#4e3a5a"), (0.85, "#c0644e"), (1, "#e89a5a")])
+    + clouds("#2e2440", "#ffa880", 89, h=96, lit_op=0.6)
+    + '<g filter="url(#blur1)"><path fill="#5a4a62" d="M-5 120 L30 100 L60 112 L96 92 L130 110 L170 96 L204 112 L240 94 L270 108 V150 H-5Z"/></g>'
+    + '<rect y="110" width="264" height="36" fill="#c0644e" opacity="0.16" filter="url(#haze)"/>'
+    + '<path fill="#5a4636" filter="url(#soilTex)" d="M-5 134 C60 126 180 126 270 132 V215 H-5Z"/>'
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<ellipse cx="132" cy="176" rx="{rx}" ry="{rx*0.27:.1f}" stroke="#ff8a2a" stroke-width="{w+5}" opacity="0.4" stroke-dasharray="{dash}" filter="url(#glow)"/>'
+              f'<ellipse cx="132" cy="176" rx="{rx}" ry="{rx*0.27:.1f}" stroke="#ffd080" stroke-width="{w}" stroke-dasharray="{dash}"/>'
+              for rx, w, dash in [(40, 2.2, "18 5 9 6"), (78, 1.8, "26 7 14 9 20 6"), (118, 1.4, "30 10 18 12 24 9")])
+    + "".join(f'<path d="M{132+math.cos(a)*30:.0f} {176+math.sin(a)*8:.0f} L{132+math.cos(a)*120:.0f} {176+math.sin(a)*32:.0f}" stroke="#ffb860" stroke-width="1" opacity="0.7" stroke-dasharray="6 4"/>'
+              for a in [0.3, 1.2, 2.0, 2.9, 3.6, 4.4, 5.3, 6.0])
+    + '</g>'
+    + house(34, 166, 1.0, -16) + house(52, 162, 0.8, 12, "#7d3a2c")
+    + house(214, 162, 1.0, 14) + house(232, 168, 0.85, -10, "#7d3a2c")
+    + house(122, 204, 1.1, 8) + house(148, 206, 0.9, -12, "#7d3a2c")
+    + spirit(132, 172, 0.84, "down", "stone", light="back", rim="#ffc08a", rune_col="#ffb347")
+    + '<g filter="url(#dust)" fill="#d8a882" opacity="0.5"><ellipse cx="44" cy="164" rx="30" ry="8"/><ellipse cx="222" cy="164" rx="30" ry="8"/><ellipse cx="134" cy="204" rx="34" ry="8"/></g>'
+    + "".join(f'<polygon points="{x},{y} {x+rnd(3, 7):.0f},{y+rnd(-2, 2):.0f} {x+rnd(1, 5):.0f},{y+rnd(3, 7):.0f}" fill="#8a7462" transform="rotate({rnd(0, 90):.0f} {x} {y})"/>'
+              for x, y in [(74, 150), (190, 148), (100, 140), (166, 138), (60, 186), (206, 190)])
+    + finish())
+
+# Squall: a storm at sea; the spirit raises a gale from the shore and the settlers' boat is driven back out.
+SCENES["squall"] = (
+    sky([(0, "#0e1626"), (0.5, "#2c3c52"), (1, "#5a6c7c")])
+    + clouds("#141c2c", "#8aa0b8", 97, h=130, lit_op=0.5, cover=-1.0)
+    + '<path fill="#1e3448" d="M-5 120 C60 114 180 116 270 112 V215 H-5Z"/>'
+    + "".join(f'<path d="M{x} {y} q10 -6 20 0 q10 -6 20 0" fill="none" stroke="#cfe4f2" stroke-width="1.2" opacity="{op}" filter="url(#foam)"/>'
+              for x, y, op in [(150, 128, 0.5), (200, 136, 0.6), (120, 146, 0.5), (220, 152, 0.7), (160, 160, 0.6), (96, 166, 0.5)])
+    + '<g transform="translate(206 130) rotate(-12)">'
+    + '<path d="M-22 0 L22 0 L16 9 L-16 9Z" fill="#4a3222"/><path d="M-22 0 L22 0" stroke="#7a5a3a" stroke-width="1.4"/>'
+    + '<path d="M0 0 L0 -30" stroke="#3a2a1f" stroke-width="1.6"/><path d="M1 -29 C14 -24 18 -12 14 -2 L1 -2Z" fill="#cbbd9e"/>'
+    + '<path d="M-14 0 v-4 M-8 0 v-5 M-2 0 v-4" stroke="#1a1614" stroke-width="2.2" stroke-linecap="round"/></g>'
+    + '<g filter="url(#foam)" fill="none" stroke="#e8f6ff" stroke-linecap="round"><path d="M180 142 C194 136 214 136 232 142" stroke-width="2" opacity="0.8"/></g>'
+    + '<path fill="#8a7a5a" filter="url(#soilTex)" d="M-5 170 C30 160 70 158 96 166 C110 172 120 186 128 215 H-5Z"/>'
+    + '<path fill="#b0a07a" opacity="0.6" d="M60 162 C80 160 96 166 110 176 C98 172 84 168 60 166Z"/>'
+    + spirit(52, 188, 0.86, "reach", "water", light="right", rim="#d8eeff", rune_col="#6fd0ff")
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<path d="{d}" stroke="#e0f0ff" stroke-width="{w}" opacity="{op}" filter="url(#wobble)"/>'
+              for d, w, op in [("M86 112 C120 104 150 108 190 102 C214 98 234 104 252 98", 2.4, 0.55), ("M90 124 C126 120 160 126 196 118", 1.6, 0.45),
+                               ("M84 100 C110 90 140 92 170 86", 1.4, 0.4), ("M94 136 C130 134 150 140 176 138", 1.2, 0.35), ("M100 92 C140 78 190 80 240 72", 1, 0.3)])
+    + '</g>'
+    + motes([(rnd(100, 250), rnd(80, 150), rnd(0.6, 1.2)) for _ in range(12)], "#bfe2ff", "#f4fcff")
+    + rain(160)
+    + finish())
+
+# Wellspring: a riverbank at dawn; at the spirit's roots a spring wells up, water and gold light rising.
+SCENES["wellspring"] = (
+    sky([(0, "#1e2c48"), (0.5, "#5a6a8a"), (0.85, "#e8b888"), (1, "#f4d4a0")])
+    + clouds("#34405e", "#ffe0b8", 103, h=100, lit_op=0.6)
+    + orb(214, 108, 12, "#fff0c8", halo=60, halo_op=0.8)
+    + '<g filter="url(#blur1)"><path fill="#5a6a72" d="M-5 116 C50 106 120 110 170 114 C210 106 240 104 270 110 V140 H-5Z"/>'
+    + pines(range(-2, 270, 10), 118, 0.55, "#3e5058") + '</g>'
+    + '<path fill="#5f8a44" filter="url(#grassTex)" d="M-5 134 C70 126 180 126 270 132 V215 H-5Z"/>'
+    + '<path fill="url(#water)" d="M150 134 C170 150 176 170 210 186 C236 198 254 206 270 208 V215 H180 C160 200 150 182 134 166 C124 154 128 142 140 134Z"/>'
+    + '<linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8ac0dc"/><stop offset="1" stop-color="#2a6a90"/></linearGradient>'
+    + '<path d="M150 150 C160 166 176 180 206 192 M144 140 C150 150 156 160 168 170" fill="none" stroke="#e8f6ff" stroke-width="1" opacity="0.6" filter="url(#foam)"/>'
+    + spirit(100, 176, 0.84, "raise", "water", light="right", rim="#ffe8b8", rune_col="#6fd0ff")
+    + '<ellipse cx="100" cy="182" rx="26" ry="6" fill="#4a8ab0" opacity="0.9"/>'
+    + '<ellipse cx="100" cy="182" rx="40" ry="10" fill="#ffd27a" opacity="0.35" filter="url(#glowBig)"/>'
+    + '<g fill="none" stroke-linecap="round">'
+    + "".join(f'<path d="M100 182 C{100+dx*0.4:.0f} {150} {100+dx*0.8:.0f} {120} {100+dx:.0f} {178}" stroke="url(#ribbon)" stroke-width="{w}" opacity="0.8" filter="url(#wobble)"/>'
+              for dx, w in [(-30, 2.4), (-14, 2), (14, 2), (30, 2.4), (0, 3)])
+    + '<linearGradient id="ribbon" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#4a9ad0"/><stop offset="1" stop-color="#e8f8ff"/></linearGradient>'
+    + '</g>'
+    + '<g fill="#e6f6ff">' + "".join(f'<circle cx="{rnd(70, 130):.0f}" cy="{rnd(108, 170):.0f}" r="{rnd(0.8, 1.8):.1f}" opacity="0.85"/>' for _ in range(16)) + '</g>'
+    + motes([(rnd(70, 130), rnd(90, 160), rnd(0.8, 1.6)) for _ in range(12)], "#ffd27a", "#fff6d8")
+    + blades(-5, 140, 186, 210, 110, ["#6f9a3a", "#8aae4a", "#a6c060"])
+    + finish())
+
+
+def portraits():
+    """The select screen's portraits, 360x200: each spirit at home, lit, larger than on a card."""
+    global W, H
+    W, H = 360, 200
+    R.seed(360)  # their own draws: adding a card scene doesn't move them
+    out = {}
+    # Moss: an old forest at dusk, light falling through the canopy, fireflies.
+    out["moss"] = (
+        sky([(0, "#101c1c"), (0.55, "#24403a"), (1, "#3a5a40")])
+        + rays(200, -20, "#e0f0a8", [(60, 110), (150, 190), (230, 270), (300, 350)], op=0.2)
+        + '<g filter="url(#haze)" opacity="0.7">' + "".join(f'<rect x="{x}" y="-5" width="{w}" height="210" fill="#1a2c28"/>' for x, w in [(20, 12), (96, 9), (262, 11), (318, 14)]) + '</g>'
+        + pines(range(0, 366, 9), 150, 0.9, "#1c3028")
+        + '<g filter="url(#blur1)">' + "".join(f'<path d="M{x} 205 C{x+4} 140 {x-2} 70 {x+3} -5 L{x+w+3} -5 C{x+w} 70 {x+w+5} 140 {x+w+2} 205Z" fill="url(#bark)" filter="url(#barkTex)"/>' for x, w in [(-6, 30), (334, 32)]) + '</g>'
+        + '<path fill="#24402c" filter="url(#mossTex)" d="M-5 166 C60 156 140 160 200 158 C260 156 320 160 365 166 V205 H-5Z"/>'
+        + '<circle cx="180" cy="92" r="64" fill="#a8e07a" opacity="0.16" filter="url(#glowBig)"/>'
+        + moss(180, 186, 0.92, "rest", "growth", eyes=1.8, light="back", rim="#c8f08a", rune_col="#c8f08a")
+        + blades(-5, 365, 172, 200, 220, ["#3d6a3a", "#55803f", "#2c4a2e", "#6e9a4a"])
+        + motes([(rnd(20, 340), rnd(30, 170), rnd(0.8, 1.8)) for _ in range(26)], "#c8f08a", "#f4ffe0")
+        + finish())
+    # Tide: a river mouth under the moon, waves breaking around it.
+    out["tide"] = (
+        sky([(0, "#0b1530"), (0.55, "#1d3a66"), (1, "#3a6a92")])
+        + clouds("#13203a", "#9ab8e0", 23, h=110, lit_op=0.6)
+        + orb(292, 40, 11, "#eef4ff", halo=70, halo_op=0.7)
+        + '<path fill="#22384a" d="M-5 120 L40 102 L80 112 L120 98 L150 114 L-5 128Z"/>'
+        + '<rect y="118" width="360" height="90" fill="#1d4f7a"/>'
+        + '<rect y="118" width="360" height="90" fill="#fff" filter="url(#ripple)" opacity="0.35"/>'
+        + '<path d="M250 120 L330 120 L300 200 L200 200Z" fill="#cfe4ff" opacity="0.12" filter="url(#haze)"/>'
+        + tide(150, 178, 0.88, "cup", "water", eyes=1.8, light="right", rim="#d8eeff", rune_col="#6fd0ff")
+        + "".join(f'<path filter="url(#foam)" fill="none" stroke="#e8f6ff" stroke-width="{w}" stroke-linecap="round" opacity="0.8" d="M{x} {y} c14 -6 28 4 42 -2 c10 -4 18 2 26 0"/>' for x, y, w in [(-10, 150, 2), (60, 176, 2.4), (210, 160, 2), (270, 186, 2.4), (300, 140, 1.6), (20, 192, 2.2)])
+        + motes([(rnd(40, 260), rnd(40, 170), rnd(0.6, 1.4)) for _ in range(14)], "#9fe0ff", "#f2fbff")
+        + finish())
+    # Cairn: hills at sunset, standing stones on the ridge, embers in the grass.
+    out["cairn"] = (
+        sky([(0, "#2a2140"), (0.5, "#7a4a5a"), (0.85, "#e0885a"), (1, "#f2b06a")])
+        + clouds("#3a2a44", "#ffb88a", 31, h=100, lit_op=0.7)
+        + orb(70, 112, 16, "#ffd08a", halo=80, halo_op=0.8)
+        + '<path fill="#4a3a4e" d="M-5 132 L50 96 L90 118 L140 82 L200 120 L250 90 L300 116 L365 98 V150 H-5Z"/>'
+        + '<path fill="#5a4a46" filter="url(#rockTex)" d="M-5 150 C60 128 120 140 180 132 C240 124 300 136 365 128 V205 H-5Z"/>'
+        + "".join(f'<path fill="#3a3430" filter="url(#rockTex)" d="M{x} {y} l{w*0.2:.1f} {-h} l{w*0.6:.1f} -2 l{w*0.2:.1f} {h+2}Z"/>' for x, y, w, h in [(250, 132, 10, 22), (268, 130, 8, 16), (286, 131, 11, 26), (306, 133, 9, 18)])
+        + cairn(180, 182, 0.9, "raise", "stone", eyes=1.8, light="left", rim="#ffc08a", rune_col="#ffb347")
+        + '<path fill="#3a2e2a" d="M-5 184 C80 176 260 176 365 184 V205 H-5Z"/>'
+        + blades(-5, 365, 180, 200, 160, ["#6a5a3a", "#8a7a4a", "#4a3e2e"])
+        + motes([(rnd(20, 340), rnd(120, 196), rnd(0.6, 1.3)) for _ in range(18)], "#ffb347", "#fff0d0")
+        + finish())
+    W, H = 264, 208
+    return out
+
+
+PORTRAITS = portraits() if len(sys.argv) <= 2 else {}
+
+
 def write(name, body, w, h, scale=2, defs=DEFS):
     with open(os.path.join(OUT, name + ".svg"), "w") as f:
         f.write(f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w*scale}" height="{h*scale}" viewBox="0 0 {w} {h}">\n<defs>{defs}</defs>\n{body}\n</svg>\n')
@@ -551,9 +912,21 @@ def frame(element):
     return defs, body
 
 
-for k, v in SCENES.items():
-    write(k, v, W, H)
-for e in PALETTES:
-    d, b = frame(e)
-    write("frame_" + e, b, 300, 420, defs=d)
-print("wrote", len(SCENES) + len(PALETTES), "svgs")
+SPIRITS = ["moss", "tide", "cairn"]
+if len(sys.argv) > 2:  # one spirit's cards (the scenes above were drawn with its figure)
+    OUT = os.path.join(OUT, FIG)
+    os.makedirs(OUT, exist_ok=True)
+    for k, v in SCENES.items():
+        write(k, v, W, H)
+    print("wrote", len(SCENES), FIG, "cards")
+else:
+    for f in SPIRITS:
+        subprocess.run([sys.executable, __file__, OUT, f], check=True)
+    for e in PALETTES:
+        d, b = frame(e)
+        write("frame_" + e, b, 300, 420, defs=d)
+    OUT = os.path.join(os.path.dirname(os.path.abspath(OUT)), "spirits")
+    os.makedirs(OUT, exist_ok=True)
+    for k, v in PORTRAITS.items():
+        write(k, v, 360, 200)
+    print("wrote", len(PALETTES), "frames and", len(PORTRAITS), "portraits")

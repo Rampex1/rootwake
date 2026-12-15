@@ -67,8 +67,11 @@ func show_state(s: GameState, preview: GameState, terrain, intents := true) -> v
 				_label(terrain, c, "scar", Color("ff5a4d"), LABEL_LIFT, true)
 
 
-## Adds a ring on each hex an armed card can target (show_state clears them).
-func show_targets(hexes: Array[Vector2i], terrain) -> void:
+## Adds a ring on each hex an armed card can target (show_state clears them), and labels the ones
+## in `names` (Wisp: the town that would follow).
+func show_targets(hexes: Array[Vector2i], terrain, names := {}) -> void:
+	for c in names:  # under any intent word already on the hex
+		_label(terrain, c, names[c], Color("dff4ff"), LABEL_LIFT, true)
 	for c in hexes:
 		var mi := MeshInstance3D.new()
 		mi.mesh = _ring_mesh

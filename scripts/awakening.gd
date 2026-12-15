@@ -151,7 +151,7 @@ const ELEMENTS := {
 	"stone": ["tremor", "rockslide", "quake"],
 	"water": ["flood", "undertow", "squall", "wellspring"],
 	"bloom": ["overgrow", "thicket", "regrow", "windseed"],
-	"mist": ["mist", "lure", "dread"],
+	"mist": ["mist", "wisp", "dread"],
 }
 
 static func weather(seed_value: int, turn: int) -> String:

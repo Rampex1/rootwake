@@ -12,6 +12,7 @@ enum Result { NONE, WIN, LOSE }
 const FIELDS := ["seed", "turn", "phase", "result", "reason", "roots", "energy", "powers", "used",
 	"spirit", "towns", "owner", "worked", "next_wave", "landings", "thickets", "events"]
 
+var legacy_draft := false  # replay metadata, outside FIELDS to preserve v2 digests
 var setup := {}
 var stats := {}  # derived by replay, including Classic
 var seed := 0
@@ -46,6 +47,7 @@ func copy_from(src: GameState) -> void:
 	for f in FIELDS:
 		var v: Variant = src.get(f)
 		set(f, v.duplicate(true) if (v is Array or v is Dictionary) else v)
+	legacy_draft = src.legacy_draft
 	setup = src.setup.duplicate(true)
 	stats = src.stats.duplicate(true)
 	map.copy_from(src.map)
