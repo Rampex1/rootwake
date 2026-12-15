@@ -69,7 +69,7 @@ func run() -> void:
 	panel.configure("moss", 57, 0, 1)
 	check(not panel.roster.is_item_disabled(3) and panel.roster.is_item_disabled(4), "new roster lock")
 	panel.roster.item_selected.emit(3)
-	check(panel.chosen == "ember" and not panel.classic.visible, "select extra spirit")
+	check(panel.chosen == "ember" and panel.start.text == "Defend island", "select extra spirit")
 	for id in R.SPIRITS.keys() + A.EXTRA.keys():
 		panel.configure(id, 57, 10, 10)
 		panel.kit.button_pressed = true
@@ -215,7 +215,7 @@ func test_balance() -> void:
 	s.used.assign(["tremor"])
 	check(R.cost(s, "tremor") == 3, "repeated Tremor surcharge")
 	s.setup.relics = ["Stormcaller", "Eclipse"]
-	for combo in [["quake", "windseed", "squall"], ["lure","regrow","wellspring"], ["dread","quake","squall"]]:
+	for combo in [["quake", "windseed", "squall"], ["wisp","regrow","wellspring"], ["dread","quake","squall"]]:
 		s.used.assign(combo)
 		check(A.storm(s) and not A.storm(s), "Stormcaller once across new elements")
 		s.turn += 1

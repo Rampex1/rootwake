@@ -17,7 +17,7 @@ const SEEDS := 100  # the full run (the gate)
 const TURN_CAP := 50
 const BOTS := ["idle", "random", "greedy"]
 const REPLAY_SEEDS := 20  # seeds 0-19 are played twice (determinism); every seed plays once
-const INERT := ["flood", "rockslide"]  # they only ruin farms and camps: no visible change means no change at all
+const INERT := ["flood", "rockslide", "quake"]  # they only ruin farms and camps or hurt towns: no visible change means no change at all
 const SPREAD_LOOKAHEAD := 3  # greedy looks ahead on Spread's best this many targets (by the one-step score)
 
 var fails := 0
@@ -56,14 +56,11 @@ func _init() -> void:
 	var stats := {}
 	for bot in BOTS:
 		stats[bot] = _run_bot(bot, reasons)
-	if spirit == "moss":
-		check(stats.random.wins * 100 < 5 * seeds, "random wins < 5%% (%d of %d)" % [stats.random.wins, seeds])
-		check(stats.greedy.wins * 100 >= 20 * seeds and stats.greedy.wins * 100 <= 80 * seeds,
-			"greedy wins 20-80%% (%d of %d)" % [stats.greedy.wins, seeds])
-		check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "greedy median winning turn >= 10 (%s)" % stats.greedy.win_turn)
-	else:  # loose bounds until the other spirits are tuned
-		check(stats.random.wins * 100 < 10 * seeds, "%s: random wins < 10%% (%d of %d)" % [spirit, stats.random.wins, seeds])
-		check(stats.greedy.wins >= 1, "%s: greedy wins at least once (%d of %d)" % [spirit, stats.greedy.wins, seeds])
+	# D5: the balance gates hold for every spirit (design §5.8)
+	check(stats.random.wins * 100 < 5 * seeds, "%s: random wins < 5%% (%d of %d)" % [spirit, stats.random.wins, seeds])
+	check(stats.greedy.wins * 100 >= 20 * seeds and stats.greedy.wins * 100 <= 80 * seeds,
+		"%s: greedy wins 20-80%% (%d of %d)" % [spirit, stats.greedy.wins, seeds])
+	check(stats.greedy.wins > 0 and stats.greedy.win_turn >= 10, "%s: greedy median winning turn >= 10 (%s)" % [spirit, stats.greedy.win_turn])
 	for i in BOTS.size():
 		check(_ms[i] < 2.0, "%s: end_turn + preview < 2 ms (%.3f)" % [BOTS[i], _ms[i]])
 	_check_actions_complete()
@@ -94,6 +91,8 @@ func _run_bot(bot: String, reasons: Dictionary) -> Dictionary:
 	var moved := 0
 	var landed := 0
 	var early_scars := 0
+	var first_picks := {}
+	var tremor_wins := 0
 	_powers[bot] = {}
 	for id in Rules.POWERS:
 		_powers[bot][id] = {"offered": 0, "picked": 0, "used": 0}
@@ -105,11 +104,14 @@ func _run_bot(bot: String, reasons: Dictionary) -> Dictionary:
 			var b := _play(bot, sd)
 			check(a.digest == b.digest and a.reason == b.reason, "%s seed %d: same game twice" % [bot, sd])
 		check(a.over and a.turn <= Rules.LAST_TURN, "%s seed %d: over by turn %d (turn %d, over %s)" % [bot, sd, Rules.LAST_TURN, a.turn, a.over])
+		if not a.first_pick.is_empty():
+			first_picks[a.first_pick] = first_picks.get(a.first_pick, 0) + 1
 		lengths.append(a.turn)
 		moved += a.moved
 		landed += a.landed
 		if a.result == GameState.Result.WIN:
 			wins += 1
+			tremor_wins += int(a.cast_tremor)
 			win_turns.append(a.turn)
 		else:
 			var k := _reason_key(a.reason)
@@ -128,6 +130,7 @@ func _run_bot(bot: String, reasons: Dictionary) -> Dictionary:
 	print("%-6s wins %3d/%d, losses %s, median length %s, median winning turn %s %s, landings moved %d/%d, scar losses before turn %d: %d"
 		% [bot, wins, seeds, lost, out.length, out.win_turn, by_turn, moved, landed, Rules.LAST_TURN, early_scars])
 	if bot != "idle":
+		print("draft %s first picks %s, wins casting Tremor %d/%d" % [bot, first_picks, tremor_wins, wins])
 		var ids: Array = Rules.POWERS.keys()
 		ids.sort()
 		for id in ids:
@@ -163,11 +166,17 @@ func _play(bot: String, sd: int) -> Dictionary:
 			landed += 1
 			if not t.home in telegraphed:
 				moved += 1
+	var first_pick := ""
+	var cast_tremor := false
 	if _tally:
 		for a in g.past + g.log:
+			if first_pick.is_empty() and a.get("option") == "awaken":
+				first_pick = a.pick
 			if a.get("type") == "power":
 				_powers[bot][a.id].used += 1
+				cast_tremor = cast_tremor or a.id == "tremor"
 	return {"over": g.state.phase == GameState.Phase.OVER, "turn": g.state.turn, "result": g.state.result,
+		"first_pick": first_pick, "cast_tremor": cast_tremor,
 		"reason": g.state.reason, "digest": g.state.digest(), "moved": moved, "landed": landed}
 
 

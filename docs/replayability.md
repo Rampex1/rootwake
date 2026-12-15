@@ -2,7 +2,7 @@
 
 Design snapshot · 14 December 2026 · Godot 4.7 · Single-player strategy
 
-**Resume here.** Read the [implementation checklist](#implementation-checklist), then the relevant section below. Check current code and CLAUDE.md before starting. The starting snapshot is historical. The checked items and handoff describe implementation. Other examples and balance values remain proposals.
+**Resume here.** Start with the [shared task tracker](STATUS.md). Read the [implementation checklist](#implementation-checklist), then the relevant section below. Check current code and CLAUDE.md before starting. The starting snapshot is historical. The checked items and handoff describe implementation. Other examples and balance values remain proposals.
 
 **Design test** — Would someone who has unlocked everything still want to start another expedition? Give players a new strategy to try, an island that changes their priorities, or a challenge they choose to master. Preserve short sessions, straightforward saves and satisfying stopping points.
 
@@ -49,6 +49,22 @@ P0 is essential within its phase. P1 expands the core. P2 is later work. Indepen
 - [x] P1 · Expand biome rules and forecasts.
 
 **Exit test** — Complete, lose and resume expeditions. Compare an uninterrupted run with saves at reward, route, event and combat screens. Verify identical outcomes.
+
+### Phase 3.5 — Home screen and menu experience
+
+- [x] Surface Classic, Awakening and Expedition directly on the rotating island. Show Continue only when a save exists. Include the saved spirit, mode and turn when available.
+- [x] Add a tree seal, mode illustrations, drifting lights, transitions, keyboard focus and interface sounds. Respect reduced motion.
+- [x] Show Classic portraits with mastery ranks. Keep the chosen route length, faction, weather and seed when switching spirits in setup. Inspect relics by slot with visible descriptions and category symbols.
+- [x] Link Journal and Records from home. Show all six spirits, unlock requirements, traits, lore, progress and personal bests. Use original symbols for the three spirits awaiting artwork.
+- [x] Provide music, effects, mute, playback speed and reduced motion from home and pause using the existing settings file.
+- [x] Restyle the journal, mastery, route, victory and defeat screens with shared terrain contours, typography, controls and highlighted metrics.
+- [ ] Inspect a live graphical build on macOS. Check text wrapping, seal alignment, portrait crops, focus visibility, audio levels and transitions at 16:9, 16:10 and ultrawide. Revisit roster artwork after D3.
+
+The title screen frames the current generated terrain with a separate camera pose. A sunrise shader blends into the rendered sea, with a solar dial, birds and motes above it. The first highlighted action is Classic or Continue when a save exists. Reduced motion skips the camera arrival, orbit and animated sky. The tabletop pose returns on game entry. Check the sunrise blend and lettering on a graphical build.
+
+Mastery opens at the next reward on a ten-rank constellation. Select any rank to preview it. Only the ability switches and frame selector change the build. The story stays hidden until rank 2. Classic selection and Records use portrait effects for the three original spirits, with motion disabled by the reduced motion setting. The achievement gallery uses two columns of medals. Empty records explain the first milestone for that spirit.
+
+The functional checks are in tests/test_menu_ux.gd, tests/test_awakening.gd, tests/test_expedition.gd and tests/test_view.gd. Records use existing best finishes. The profile does not store lifetime play counts or a complete match history. Spirit Sanctuary remains separate.
 
 ### Phase 4 — Expand the endgame
 
@@ -415,7 +431,7 @@ godot --path . --disable-vsync -- --perf=33
 
 Use the graphical performance check on the target hardware for rendering changes. Preserve the 30 fps M1 target. Compare bot results across seeds 0–99 by spirit, difficulty and loss reason. Track draft offers versus picks and build diversity. Use human playtests to judge enjoyment, readability, perceived fairness and session length.
 
-### Next session
+### Draft integration
 
 **14 December 2026 · Phase 1 handoff**
 
@@ -427,15 +443,17 @@ Claude owns these existing milestones. Keep them independent from replayability 
 | D4 | Next batch of powers | Check elemental triggers, discounts, damage, preview, undo and replays as cards land. |
 | D5 | Remaining powers including one-use powers such as Wellspring | Verify that cost reductions never bypass once-per-turn legality and that undo restores availability. |
 
-The checkout currently implements seven powers. Phase 1 owns the relic interactions, performance and balance of Awakening, plus UI polish. The planned IDs have element coverage in Awakening.ELEMENTS. Use Rules.direct_damage for Quake and A.energy for Wellspring when the respective power branches land. The Regrow hook checks restored hexes in target-first order. Validate those branches with the actual cards after D4 and D5.
+The checkout currently implements seven powers. Phase 1 owns the relic interactions, performance and balance of Awakening, plus UI polish. Check Awakening.ELEMENTS against the final IDs, especially the Lure to Wisp rename. Use Rules.direct_damage for Quake and A.energy for Wellspring when the respective power branches land. The Regrow hook checks restored hexes in target-first order. Validate those branches with the actual cards after D4 and D5.
 
 ### Playing the new rules
 
-New game → select spirit → Awakening. Choose two of 25 relics, a faction, an unlocked difficulty and optional weather. Selecting a third relic replaces the oldest. The editable seed supports shared islands. Begin on the original screen still launches Classic. N replays the current setup, R rerolls the island. Results include per-power counts, departures, chain size, restored land, energy, personal bests, seed copy and replay.
+Open Awakening or Expedition directly from home. The left panel shows the spirit, mastery, trait and starting powers. Mastery & abilities contains alternate powers, passive, draft preferences, heirloom and frame. The right panel shows the journey, difficulty, settlers, weather and seed. Roll generates a fresh seed.
 
-- The source of truth for current effects is scripts/awakening.gd. Setup and results live in scripts/island_panel.gd. Weather events occur on turns 3, 6, 9 and 12 and are visible before play. Forecasts use existing powers and terrain. Full biome generation remains Phase 3.
+Select either equipped relic to replace it. Energy, Growth, Water, Impact and Support each show five choices with effects. Choosing a relic updates only the selected slot. Escape returns to island rules without changing the build. Select a signature heirloom to open its mastery setting. Return home to start Classic. Its spirit gallery offers only Back and Begin. N replays the current setup, R rerolls the island. Results include per-power counts, departures, chain size, restored land, energy, personal bests, seed copy and replay.
+
+- The source of truth for current effects is scripts/awakening.gd. Setup and results live in scripts/island_panel.gd. Weather events occur on turns 3, 6, 9 and 12 and are visible before play. Forecasts use existing powers and terrain. Expeditions apply nine biome rules to existing island art.
 - Awakening levels stack through 10. The capstone has +2 resolve and double recovery. Armor on the first hit and protection from active farms reduce damage by at most one in total. Factions use existing buildings. Prospectors prioritize hill farms, Pilgrims shorten town targeting range, and the Crown strengthens its first town. Dedicated mine and shrine art is outside this pass.
-- Eclipse doubles first-cast direct damage and reduces Gather by one. Repeating arbitrary actions would require new target handling. Fractured Heart reaches three hexes because towns normally land at least three apart. Earth's Wrath targets the oldest nearby survivor in a bounded queue. Relics are player-selected for testing. No expedition reward screen yet.
+- Eclipse doubles first-cast direct damage and reduces Gather by one. Repeating arbitrary actions would require new target handling. Fractured Heart reaches three hexes because towns normally land at least three apart. Earth's Wrath targets the oldest nearby survivor in a bounded queue. Relics are player-selected for testing. Expeditions offer rewards through route and event choices.
 - scripts/island_profile.gd stores the fastest win, breaking ties by fewest scars, per spirit and level with a separate Classic bucket. Builds, factions and weather share that level record. Wins unlock the next level for that spirit. Results are idempotent. Debug, headless, playtest and F9 games do not write real records. Active saves still use version 2 with optional validated setup. Keep the seed 17 Classic compatibility fixture when changing the power pool.
 - Run `godot --headless --path . --script res://tests/test_awakening.gd` alongside the original checks. Coverage includes all 33 spirit/level combinations, config replay, preview, undo, chain termination, capital armor, profile persistence, controls and Classic compatibility. These checks do not prove every tier is balanced.
 - Seed 4, level 0, Homesteaders, weather on, greedy bot. Tide with Endless Current and Deep Current won on turn 11 using Undertow, Flood and Tremor. Moss with Sunstone and Echo Shell also won on turn 11 using Overgrow four times and Tremor eight times. Tremor still dominated both wins. Reassess after Claude finishes the power pool.
@@ -458,7 +476,7 @@ The setup and results screens were checked from headless Godot layout bounds and
 
 ### Phase 2 checkpoint
 
-New game → Journal lists discoveries, spirit progress and achievement requirements. New game → Awakening has a spirit selector including the three unlocks. The added spirits have no dedicated portrait assets yet. Rank 5 and 8 toggles are independent and Classic remains unchanged. Ember trades a nearby forest for energy on Gather, Gale redirects Undertow toward roots, and Mycelia rewards connecting roots. Profile v2 reads v1 bests, credits recoverable unlocks and retains the old file until the next successful record update. Tests cover 24 combinations of spirit, alternate pair and passive, including save, reload and undo.
+Home → Journal lists discoveries, spirit progress and achievement requirements. Home → Awakening has a spirit selector including the three unlocks. The added spirits have no dedicated portrait assets yet. Rank 5 and 8 toggles are independent and Classic remains unchanged. Ember trades a nearby forest for energy on Gather, Gale redirects Undertow toward roots, and Mycelia rewards connecting roots. Profile v2 reads v1 bests, credits recoverable unlocks and retains the old file until the next successful record update. Tests cover 24 combinations of spirit, alternate pair and passive, including save, reload and undo.
 
 Mastery rewards open from Awakening. Rank 2 reveals lore. Rank 3 lets players feature a specific power in the first draft. Ranks 4, 7 and 10 unlock Verdant, Moonlit and Ascended frame tints. Rank 6 offers a spirit-specific heirloom in place of the second relic. Rank 9 introduces the Unbroken challenge. Portrait art remains separate from these cosmetics.
 
@@ -466,7 +484,7 @@ On turns 4 and 8 of new Awakening games, Evolve appears beside Menu. Save unused
 
 ### Phase 3 checkpoint
 
-In New game → Awakening, switch Single island to Short (3), Standard (5) or Grand (8). After each intermediate victory, pick Sacred grove or High ridge. Each route previews a faction, relic, biome and event. Choose a blessing from The Dying Grove, The Lost Spring or Stone Circle. Returning to the routes clears the event selection. The next island starts with the reward applied once. Powers, evolutions and relics carry over. The board, roots and energy reset. One defeat ends the expedition.
+In Awakening, switch Single island to Short (3), Standard (5) or Grand (8). After each intermediate victory, pick Sacred grove or High ridge. Each route previews a faction, relic, biome and event. Choose a blessing from The Dying Grove, The Lost Spring or Stone Circle. Returning to the routes clears the event selection. The next island starts with the reward applied once. Powers, evolutions and relics carry over. The board, roots and energy reset. One defeat ends the expedition.
 
 The opening island is Temperate Forest. Later islands draw from nine biome rules in scripts/expedition.gd. On the final island the Iron Capital stays protected until the last wave arrives and the supporting towns leave. The profile tracks fastest total turns by length, spirit and difficulty. Across the Sea and Long Voyage bring the achievement count to 13.
 

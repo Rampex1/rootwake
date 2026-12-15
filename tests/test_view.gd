@@ -248,6 +248,9 @@ func _finish(board) -> void:
 	await _test_menu_select()
 	await _test_spirit_main()
 	await _test_starters_view(board)
+	await _test_spirit_art()
+	await _test_d4_view(board)
+	await _test_d5_view(board)
 	board.free()
 	print("view tests: %d failure(s)" % fails)
 	quit(1 if fails else 0)
@@ -441,9 +444,11 @@ func _g5_ruined_camp() -> void:
 # --- Action bar: Hud.card (pure card model) and the Hud view (cards, End turn, Undo, signals) ---
 
 const HUD_PATH := "res://scripts/hud.gd"
-const AB_IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]  # D2b: 10
+const AB_IDS := ["gather", "awaken", "spread", "tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide",
+	"wisp", "dread", "regrow", "windseed", "quake", "squall", "wellspring"]  # D5: 17
 const AB_GROWTH := ["gather", "awaken", "spread"]
-const AB_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide"]  # D2b: the 7
+const AB_POWERS := ["tremor", "overgrow", "mist", "flood", "thicket", "undertow", "rockslide", "wisp", "dread", "regrow", "windseed",
+	"quake", "squall", "wellspring"]  # D5: the 14
 var _ab_missing := {}  # card id -> reported missing from Hud.CARDS / Rules.POWERS
 
 
@@ -681,8 +686,6 @@ func _ab_view(H: Variant) -> void:
 			continue
 		var art := (b as Button).get_node_or_null("Art") as TextureRect
 		check(art != null, "card %s has a TextureRect child 'Art'" % id)
-		if art != null:
-			check(art.texture != null and art.texture == load("res://assets/cards/%s.png" % id), "card %s art is assets/cards/%s.png" % [id, id])
 	check(hud.get("end_button") is Button and hud.get("undo_button") is Button, "Hud has end_button and undo_button")
 	for sig in ["played", "end_turn", "undo"]:
 		check(hud.has_signal(sig), "Hud has signal %s" % sig)
@@ -693,6 +696,11 @@ func _ab_view(H: Variant) -> void:
 	var g: Game = Game.new()
 	g.start(7)
 	hud.show_game(g)
+	for id in AB_IDS:  # D3: the art is the game's spirit's
+		var art: TextureRect = (cards[id] as Button).get_node_or_null("Art") if cards.get(id) is Button else null
+		if art != null:
+			var want := "res://assets/cards/%s/%s.png" % [g.state.spirit, id]
+			check(art.texture != null and art.texture == load(want), "card %s art is %s" % [id, want])
 	check(hud.end_button.disabled, "GROWTH: End turn disabled")
 	check(hud.undo_button.disabled, "empty log: Undo disabled")
 	check(not hud.cards["gather"].disabled, "GROWTH: Gather enabled")
@@ -793,10 +801,11 @@ func _test_action_bar_review(board) -> void:
 	check(tremor.position.y < gather.position.y, "the hovered card lifts")
 	check(hud._zoom.visible, "hovering shows the enlarged card")
 	var art := hud._zoom.get_node_or_null("Art") as TextureRect
-	check(art != null and art.texture == load("res://assets/cards/tremor.png"), "the enlarged card shows the hovered card's art")
+	check(art != null and art.texture == load("res://assets/cards/%s/tremor.png" % g.state.spirit), "the enlarged card shows the hovered card's art")
 	check(hud._zoom_note.text.begins_with("Can't play") and "choose growth first" in hud._zoom_note.text, "the enlarged card says why it can't be played (%s)" % hud._zoom_note.text)
 	hud.hover("gather")
 	check(hud._zoom_note.text == "Click to play", "a usable instant card says click to play")
+	check(hud._zoom_note.grow_vertical == Control.GROW_DIRECTION_BEGIN, "a wrapped hover note grows away from the card")
 	hud.hover("")
 	check(not hud._zoom.visible and tremor.position.y == gather.position.y, "leaving the hand hides the enlarged card and drops the lift")
 	hud.set_armed("spread")
@@ -1085,7 +1094,8 @@ func _sp_near(n: Node3D, c: Vector2i) -> bool:
 # --- Card effects: EffectsView.play / shake, ImprovementView.jolt, Scatter sprouts, Hud.fly ---
 
 const CE_PATH := "res://scripts/effects_view.gd"
-const CE_KINDS := ["motes", "ring", "tremor", "sprout", "mist", "flood", "text", "thicket", "undertow", "rockslide"]  # D2b: + 3
+const CE_KINDS := ["motes", "ring", "tremor", "sprout", "mist", "flood", "text", "thicket", "undertow", "rockslide",
+	"wisp", "dread", "regrow", "windseed", "quake", "squall", "wellspring"]  # D4: + 4; D5: + 3
 
 
 func _test_card_effects(board) -> void:
@@ -1148,6 +1158,22 @@ func _ce_entry(kind: String, c: Vector2i) -> Dictionary:
 			e.text = "shaken"
 		"text":
 			e.text = "−2"
+		"wisp":  # D4: from the old target to the new one
+			e.hexes = [c + Vector2i(-1, 0), c]
+			e.text = "follows"
+		"dread":
+			e.hexes = [c]
+			e.text = "flees"
+		"regrow":
+			var hs: Array = [c] + Hex.neighbors(c)
+			hs.sort()
+			e.hexes = hs
+		"windseed":
+			e.hexes = [c]
+		"quake":  # D5: the hit towns' homes
+			e.hexes = [c + Vector2i(1, 0), c + Vector2i(-1, 0)]
+		"squall":  # D5: from the old landing hex to the new one
+			e.hexes = [c + Vector2i(-1, 0), c + Vector2i(1, 0)]
 	return e
 
 
@@ -1332,7 +1358,7 @@ func _ce_hud() -> void:
 	check(c is Control and is_instance_valid(c) and hud.is_ancestor_of(c), "fly returns a Control inside the HUD")
 	if c is Control:
 		var art := (c as Control).find_child("Art", true, false) as TextureRect
-		check(art != null and art.texture == load("res://assets/cards/tremor.png"), "fly: the copy shows the card's art")
+		check(art != null and art.texture == load("res://assets/cards/%s/tremor.png" % g.state.spirit), "fly: the copy shows the card's art")
 	await _ce_settle()
 	check(not is_instance_valid(c), "fly: the copy is freed once its tween ends")
 	var p: Vector2 = hud.energy_point()
@@ -1504,6 +1530,7 @@ func _ce_main() -> void:
 			main._end_turn_now()
 		if main.game.state.phase == GameState.Phase.OVER or not main.game.act({"type": "growth", "option": "gather"}):
 			continue
+		main.game.grant("tremor")  # D5: with 14 powers Tremor is rarely Awakened in 3 turns; the debug grant (no save here)
 		var ts := Rules.targets(main.game.state, {"type": "power", "id": "tremor"})
 		if ts.is_empty():
 			continue
@@ -1640,7 +1667,9 @@ func _test_playtest_main() -> void:
 const SND_PATH := "res://scripts/sound.gd"
 const SND_SETTINGS := "user://settings.cfg"  # main.SETTINGS
 const SND_EFFECT := {"motes": "chime", "ring": "root", "tremor": "rumble", "sprout": "leaves", "mist": "wind", "flood": "water",
-	"thicket": "thicket", "undertow": "undertow", "rockslide": "rockslide"}  # D2b: each new kind has its own cue
+	"thicket": "thicket", "undertow": "undertow", "rockslide": "rockslide",  # D2b: each new kind has its own cue
+	"wisp": "wisp", "dread": "dread", "regrow": "regrow", "windseed": "windseed",  # D4: and each of these
+	"quake": "quake", "squall": "squall", "wellspring": "wellspring"}  # D5: and these
 
 
 func _test_sound() -> void:
@@ -2326,7 +2355,9 @@ func _test_menu_review() -> void:
 
 const CA_ELEMENTS := ["growth", "stone", "bloom", "mist", "water"]
 const CA_ELEMENT := {"gather": "growth", "awaken": "growth", "spread": "growth", "tremor": "stone",
-	"overgrow": "bloom", "mist": "mist", "flood": "water", "thicket": "bloom", "undertow": "water", "rockslide": "stone"}  # D2b: + 3
+	"overgrow": "bloom", "mist": "mist", "flood": "water", "thicket": "bloom", "undertow": "water", "rockslide": "stone",
+	"wisp": "mist", "dread": "mist", "regrow": "bloom", "windseed": "bloom",  # D4: + 4
+	"quake": "stone", "squall": "water", "wellspring": "water"}  # D5: + 3
 
 
 func _test_card_art() -> void:
@@ -2356,8 +2387,8 @@ func _test_card_art() -> void:
 	var old := "res://assets/cards/frame.png"
 	check(not ResourceLoader.exists(old) and not FileAccess.file_exists(old), "card art: frame.png is gone")
 	for id in ids:
-		var path := "res://assets/cards/%s.png" % id
-		var sz: Vector2 = (load(path) as Texture2D).get_size()
+		var path := "res://assets/cards/moss/%s.png" % id
+		var sz: Vector2 = (load(path) as Texture2D).get_size() if ResourceLoader.exists(path) else Vector2.ZERO
 		check(sz == Vector2(528, 416), "card art: %s is 528x416 (got %s)" % [path, sz])
 	# the art window
 	var art_rect: Variant = consts.get("ART")
@@ -2396,12 +2427,12 @@ func _test_card_art() -> void:
 	var zart := hud._zoom.get_node_or_null("Art") as TextureRect
 	var zframe := hud._zoom.get_node_or_null("Frame") as TextureRect
 	check(zframe != null, "card art: the enlarged card has 'Frame'")
-	check(zart != null and zart.texture == load("res://assets/cards/tremor.png"), "card art: zoom shows tremor.png")
+	check(zart != null and zart.texture == load("res://assets/cards/%s/tremor.png" % g.state.spirit), "card art: zoom shows %s/tremor.png" % g.state.spirit)
 	if zframe != null:
 		var p := "res://assets/cards/frame_stone.png"
 		check(ResourceLoader.exists(p) and zframe.texture == load(p), "card art: zoom on tremor shows frame_stone.png")
 	hud.hover("flood")
-	check(zart != null and zart.texture == load("res://assets/cards/flood.png"), "card art: zoom shows flood.png after hovering flood")
+	check(zart != null and zart.texture == load("res://assets/cards/%s/flood.png" % g.state.spirit), "card art: zoom shows %s/flood.png after hovering flood" % g.state.spirit)
 	if zframe != null:
 		var p := "res://assets/cards/frame_water.png"
 		check(ResourceLoader.exists(p) and zframe.texture == load(p), "card art: zoom on flood shows frame_water.png")
@@ -2445,7 +2476,8 @@ func _test_card_art_review() -> void:
 		check(text.get_content_height() <= text.size.y, "card art review: %s's rules text fits (%d > %d)" % [id, text.get_content_height(), text.size.y])
 	var copy: Control = hud.fly("tremor", Vector2(400, 300))
 	check(copy.get_node("Frame").texture == load("res://assets/cards/frame_stone.png"), "card art review: the flying copy wears its element's frame")
-	check(copy.get_node("Number").text == "4 / 10", "card art review: the flying copy has its number 4 / 10 (got '%s')" % copy.get_node("Number").text)
+	var number := "4 / %d" % AB_IDS.size()  # D4: 4 / 14
+	check(copy.get_node("Number").text == number, "card art review: the flying copy has its number %s (got '%s')" % [number, copy.get_node("Number").text])
 	hud.queue_free()
 	await process_frame
 
@@ -3220,17 +3252,22 @@ func _lv_main_tremor(main, lv: Variant) -> void:
 
 ## A normal game (it saves) with a Mist played this turn: [game, its town], or [].
 func _lv_mist_game() -> Array:
-	for sd in 40:
+	for sd in 40:  # D4: Mist granted by Awakening it when offered (a recorded move, so the save replays it), not by luck of the offer
 		var g := Game.new()
 		g.start(sd)
-		for i in 4:
-			g.act(_auto_growth(g.state, i))
+		for turn in Rules.LAST_TURN:
+			if g.state.phase == GameState.Phase.OVER:
+				break
+			var grow := {"type": "growth", "option": "gather"}
+			if not "mist" in g.state.powers and "mist" in _offer(g.state):
+				grow = {"type": "growth", "option": "awaken", "pick": "mist"}
+			if not g.act(grow):
+				break
+			if turn >= 3 and "mist" in g.state.powers:
+				var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
+				if not ms.is_empty() and g.act({"type": "power", "id": "mist", "target": ms[0]}):
+					return [g, ms[0]]
 			g.end_turn()
-		if g.state.phase == GameState.Phase.OVER or not g.act({"type": "growth", "option": "gather"}):
-			continue
-		var ms := Rules.targets(g.state, {"type": "power", "id": "mist"})
-		if not ms.is_empty() and g.act({"type": "power", "id": "mist", "target": ms[0]}):
-			return [g, ms[0]]
 	return []
 
 
@@ -3273,6 +3310,15 @@ const D1B_SNAP := {
 	"thicket": ["Thicket", "POWER · WILD LAND · RANGE 2", "Brambles: settlers can't clear, farm or land here until next turn ends.", ""],
 	"undertow": ["Undertow", "POWER · A LANDING · RANGE 4", "Those landing here arrive with only [b]3 resolve[/b].", ""],
 	"rockslide": ["Rockslide", "POWER · HILLS · RANGE 2", "Farms and camps on the hex and around it are ruined. Each town that lost one loses [b]1 resolve[/b].", ""],
+	# D4: the plan's type and text (Dread's {dread} filled with DREAD_AT); flavour any non-empty String
+	"wisp": ["Wisp", "POWER · A TOWN'S NEXT LAND · RANGE 2", "A town about to work other land goes here instead.", ""],
+	"dread": ["Dread", "POWER · A SHAKEN TOWN · RANGE 2", "A town at [b]3 resolve[/b] or less flees.", ""],
+	"regrow": ["Regrow", "POWER · SCARRED LAND · RANGE 2", "This scar and every scar beside it grow wild again.", ""],
+	"windseed": ["Windseed", "POWER · WILD LAND · RANGE 3", "A new root takes hold here.", ""],
+	# D5: the plan's type and text (Quake's {quake_range} and {quake}, Wellspring's {wellspring} filled); flavour any non-empty String
+	"quake": ["Quake", "POWER · ANY LAND · RANGE 2", "Every town within [b]2[/b] loses [b]1 resolve[/b].", ""],
+	"squall": ["Squall", "POWER · A LANDING · RANGE 4", "The landing is blown to the shore farthest from your roots.", ""],
+	"wellspring": ["Wellspring", "POWER · A ROOT BY A RIVER · RANGE 2", "Gain [b]3 energy[/b]. Once a turn.", ""],
 }
 
 
@@ -3336,7 +3382,7 @@ func _hd_cards(H: Variant) -> void:
 			var c: Dictionary = H.card(g.state, id)
 			var got := [c.get("title"), c.get("type"), c.get("text"), c.get("flavor")]
 			var want: Array = D1B_SNAP[id].duplicate()
-			if id == "awaken":  # D2b: the offer it names comes from Rules.offer (3 of the 5 Moss doesn't own)
+			if id == "awaken":  # D2b: the offer it names comes from Rules.offer (3 of the 9 Moss doesn't own)
 				var names := _offer(g.state).map(func(p): return "[b]%s[/b]" % p.capitalize())
 				want[2] = "Learn a power: %s. Gain [b]%d energy[/b]." % [" or ".join(names), Rules.AWAKEN_ENERGY]
 			if want[3] == "":  # D2b's new cards: any flavour
@@ -3473,7 +3519,7 @@ func _hd_layout(H: Variant) -> void:
 	var p := Game.new()
 	p.start_playtest(7)
 	await _hd_show(hud, p)
-	for id in Rules.POWERS:  # every power (D2b: 7)
+	for id in AB_POWERS:  # every power (D4: 11)
 		check(id in p.state.powers, "D1b playtest: owns %s" % id)
 		if hud.cards.has(id):
 			check(_hd_shown(hud, id) and is_equal_approx(hud.cards[id].scale.x, D1B_PILE_SCALE), "D1b playtest growth: %s shown at PILE_SCALE" % id)
@@ -3951,7 +3997,7 @@ func _d2b_cards() -> void:
 		check(id in consts.get("IDS", []), "D2b: Hud.IDS has %s (got %s)" % [id, consts.get("IDS")])
 		var row: Variant = cards.get(id) if cards is Dictionary else null
 		check(row is Dictionary and row.get("element") == D2B_ELEMENT[id], "D2b: Hud.CARDS.%s.element is %s (got %s)" % [id, D2B_ELEMENT[id], row])
-		var path := "res://assets/cards/%s.png" % id
+		var path := "res://assets/cards/moss/%s.png" % id
 		check(ResourceLoader.exists(path), "D2b: %s exists" % path)
 		if ResourceLoader.exists(path):
 			var sz: Vector2 = (load(path) as Texture2D).get_size()
@@ -3983,9 +4029,9 @@ func _d2b_cards() -> void:
 
 
 ## The plan of a legal play on s (applied), or [] (one FAIL) if it isn't legal.
-func _d2b_run(s: GameState, a: Dictionary) -> Array:
+func _d2b_run(s: GameState, a: Dictionary, tag := "D2b") -> Array:
 	var why := Rules.legal(s, a)
-	check(why == "", "D2b plan fixture: %s is legal (got '%s')" % [a, why])
+	check(why == "", "%s: plan fixture: %s is legal (got '%s')" % [tag, a, why])
 	if why != "":
 		return []
 	var before := s.clone()
@@ -4221,3 +4267,510 @@ func _d2b_hand() -> void:
 		g.start(7, id)
 		check(g.act({"type": "growth", "option": "gather"}), "D2b hand fixture: Gather (%s)" % id)
 		check(HudR.hand(g.state) == D2B_KITS[id], "D2b: a fresh %s game's hand after Gather is %s (got %s)" % [id, D2B_KITS[id], HudR.hand(g.state)])
+
+
+# --- D3: each spirit's card art (assets/cards/<spirit>/<id>.png) and final portraits ---
+
+func _test_spirit_art() -> void:
+	_d3_files()
+	_d3_hud()
+	_d3_hud_reused()
+	_d3_portraits()
+
+
+# every spirit x every card: 528x416 with mipmaps, the three spirits' art differ; no flat art left
+func _d3_files() -> void:
+	for id in HudR.IDS:
+		var bytes := {}
+		for sp in D2A_SPIRITS:
+			var path := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(ResourceLoader.exists(path), "D3: %s exists" % path)
+			if ResourceLoader.exists(path):
+				var tex: Texture2D = load(path)
+				check(tex != null and tex.get_size() == Vector2(528, 416), "D3: %s is 528x416 (got %s)" % [path, tex.get_size() if tex else null])
+			var imp := FileAccess.get_file_as_string(path + ".import")
+			check("mipmaps/generate=true" in imp, "D3: %s.import has mipmaps/generate=true" % path)
+			bytes[sp] = FileAccess.get_file_as_bytes(path)
+		check(not bytes.moss.is_empty() and bytes.moss != bytes.tide and bytes.moss != bytes.cairn and bytes.tide != bytes.cairn,
+			"D3: %s's moss, tide and cairn art differ byte for byte (sizes %s)" % [id, D2A_SPIRITS.map(func(sp): return bytes[sp].size())])
+		var flat := "res://assets/cards/%s.png" % id
+		check(not FileAccess.file_exists(flat), "D3: the flat %s is gone" % flat)
+
+
+# a Tide and a Cairn game: the hand's art and the enlarged card's art are that spirit's
+func _d3_hud() -> void:
+	for sp in ["tide", "cairn"]:
+		var hud: Variant = HudR.new()
+		var g := Game.new()
+		g.start(7, sp)
+		check(g.state.spirit == sp, "D3 fixture: a %s game (got %s)" % [sp, g.state.spirit])
+		hud.show_game(g)
+		for id in HudR.IDS:
+			var art := (hud.cards[id] as Button).get_node_or_null("Art") as TextureRect
+			var want := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(art != null and art.texture != null and art.texture == load(want), "D3: %s game: hand card %s art is %s (got %s)"
+				% [sp, id, want, art.texture.resource_path if art != null and art.texture != null else null])
+		for id in ["tremor", "flood"]:
+			hud.hover(id)
+			var zart := hud._zoom.get_node_or_null("Art") as TextureRect  # built on the first hover
+			var want := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(zart != null and zart.texture != null and zart.texture == load(want), "D3: %s game: the enlarged %s shows %s (got %s)"
+				% [sp, id, want, zart.texture.resource_path if zart != null and zart.texture != null else null])
+		hud.free()
+
+
+# review: one HUD across games of each spirit (as main reuses it): the hand, the zoom and Awaken's
+# picker show the current game's spirit, never the last one's
+func _d3_hud_reused() -> void:
+	var hud: Variant = HudR.new()
+	for sp in D2A_SPIRITS + Rules.A.EXTRA.keys():
+		var figure: String = Rules.A.EXTRA.get(sp, {}).get("requires", sp)
+		var g := Game.new()
+		g.start(7, sp, {"balance": 2, "level": 0, "relics": ["Amber", "Wind Seed"],
+			"faction": "Homesteaders", "forecast": false} if sp in Rules.A.EXTRA else {})
+		g.act({"type": "growth", "option": "gather"})
+		g.state.phase = GameState.Phase.GROWTH  # back to growth with every power but mist: Awaken offers mist only
+		g.state.powers.assign(Rules.POWERS.keys().filter(func(p): return p != "mist"))
+		hud.show_game(g)
+		var hand := (hud.cards["flood"] as Button).get_node("Art") as TextureRect
+		check(hand.texture == load("res://assets/cards/%s/flood.png" % figure), "D3 review: reused HUD, %s game: hand art is %s's" % [sp, figure])
+		hud.hover("flood")
+		var zart := hud._zoom.get_node_or_null("Art") as TextureRect
+		check(zart != null and zart.texture == load("res://assets/cards/%s/flood.png" % figure), "D3 review: reused HUD, %s game: zoom art is %s's" % [sp, figure])
+		hud.hover("")
+		hud.set_armed("awaken")
+		var faces: Array = hud._picker_row.get_children()
+		var part: Variant = faces[0].get_node_or_null("Art") if faces.size() == 1 else null
+		check(part != null and part.texture == load("res://assets/cards/%s/mist.png" % figure),
+			"D3 review: reused HUD, %s game: Awaken's picker shows %s's mist (got %s)" % [sp, figure, part.texture.resource_path if part != null and part.texture != null else faces.size()])
+		hud.set_armed("")
+	hud.free()
+
+
+# the spirit-select portraits: 720x400, three different images
+func _d3_portraits() -> void:
+	var bytes := {}
+	for sp in D2A_SPIRITS:
+		var path := "res://assets/spirits/%s.png" % sp
+		check(ResourceLoader.exists(path), "D3: %s exists" % path)
+		if ResourceLoader.exists(path):
+			var sz: Vector2 = (load(path) as Texture2D).get_size()
+			check(sz == Vector2(720, 400), "D3: %s is 720x400 (got %s)" % [path, sz])
+		bytes[sp] = FileAccess.get_file_as_bytes(path)
+	check(not bytes.moss.is_empty() and bytes.moss != bytes.tide and bytes.moss != bytes.cairn and bytes.tide != bytes.cairn,
+		"D3: the moss, tide and cairn portraits differ byte for byte")
+
+
+# --- D4: Wisp, Dread, Regrow and Windseed: cards, plan, play, Wisp's target labels (research/plans/draft-d4.md) ---
+# (each card's art for all three spirits: D3's loops over Hud.IDS; each kind's cue: SND_EFFECT)
+
+const D4_NEW := ["wisp", "dread", "regrow", "windseed"]
+
+
+func _test_d4_view(board) -> void:
+	await _d4_cards()
+	_d4_plan()
+	await _d4_play(board)
+	await _d4_play_short(board)
+	_d4_markers(board)
+
+
+# cards: in IDS and CARDS with their elements; Dread's number filled from DREAD_AT; the text fits
+func _d4_cards() -> void:
+	var consts: Dictionary = (HudR as Script).get_script_constant_map()
+	var cards: Variant = consts.get("CARDS")
+	for id in D4_NEW:
+		check(id in consts.get("IDS", []), "D4: Hud.IDS has %s (got %s)" % [id, consts.get("IDS")])
+		var row: Variant = cards.get(id) if cards is Dictionary else null
+		check(row is Dictionary and row.get("element") == CA_ELEMENT[id], "D4: Hud.CARDS.%s.element is %s (got %s)" % [id, CA_ELEMENT[id], row])
+	var s: GameState = Rules.new_game(7)
+	if _ab_known(HudR, "dread"):
+		var n: Variant = (Rules as Script).get_script_constant_map().get("DREAD_AT")
+		var t: String = HudR.card(s, "dread").text
+		check(n == 3 and ("[b]%s resolve[/b]" % n) in t and not "{" in t, "D4: Dread's text names [b]DREAD_AT resolve[/b], DREAD_AT 3 (DREAD_AT %s, got '%s')" % [n, t])
+	for id in D4_NEW:
+		if _ab_known(HudR, id):
+			var c: Dictionary = HudR.card(s, id)
+			check(not "{" in c.text and not "{" in c.type, "D4: card(s, %s) has no placeholder left (got '%s', '%s')" % [id, c.type, c.text])
+	var hud = HudR.new()
+	root.add_child(hud)
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	await process_frame
+	for id in D4_NEW:
+		var b: Variant = hud.cards.get(id)
+		var text: Variant = b.get_node_or_null("Text") if b is Node else null
+		check(text is RichTextLabel, "D4: the %s card has its rules text" % id)
+		if text is RichTextLabel:
+			check(text.get_content_height() <= text.size.y, "D4: %s's rules text fits its box (%d > %d)" % [id, text.get_content_height(), text.size.y])
+	hud.queue_free()
+	await process_frame
+
+
+## Entry e marks hex c: its hex is c, or its hexes are [c].
+func _d4_at(e: Dictionary, c: Vector2i) -> bool:
+	return e.get("hex") == c or e.get("hexes") == [c]
+
+
+# plan(): wisp over the old target and the new one, "follows"; dread at the town, "flees"; regrow over the regrown hexes,
+# sorted, no text; windseed at the target, no text
+func _d4_plan() -> void:
+	for id in D4_NEW:
+		if not Rules.POWERS.has(id):
+			check(false, "D4: plan: Rules.POWERS has %s" % id)
+			return
+	# wisp: town 0 at (2, 0) farms (2, -1) next; Wisp leads it to (1, 0)
+	var w := _d2a_tiny({Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW, Vector2i(2, 0): T.MEADOW, Vector2i(2, -1): T.MEADOW})
+	w.roots[Vector2i(0, 0)] = true
+	Rules.new_town(w, Vector2i(2, 0))
+	w.towns[0]["intent"] = {"kind": Rules.FARM, "target": Vector2i(2, -1)}
+	var got := _d2b_run(_d2b_ready(w, ["wisp"]), {"type": "power", "id": "wisp", "target": Vector2i(1, 0)}, "D4")
+	var e: Array = got.filter(func(x): return x.get("kind") == "wisp")
+	check(e.size() == 1 and e[0].get("hexes") == [Vector2i(2, -1), Vector2i(1, 0)] and e[0].get("color") is Color,
+		"D4: plan of a Wisp is one 'wisp' entry over the old target (2, -1) then the new (1, 0) (got %s)" % [got])
+	check(got.any(func(x): return x.get("text") == "follows" and x.get("kind") in ["wisp", "text"]), "D4: the Wisp's plan says 'follows' (got %s)" % [got])
+	check(not got.any(func(x): return str(x.get("text")).begins_with("−")), "D4: a Wisp costs no town resolve in its plan (got %s)" % [got])
+
+	# dread: town 0 at (1, 0), resolve 3
+	var d := _d2a_tiny({Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW})
+	d.roots[Vector2i(0, 0)] = true
+	d.next_wave = Rules.WAVES.size() - 1  # a wave to come: no win
+	Rules.new_town(d, Vector2i(1, 0))
+	d.towns[0]["resolve"] = 3
+	got = _d2b_run(_d2b_ready(d, ["dread"]), {"type": "power", "id": "dread", "target": Vector2i(1, 0)}, "D4")
+	e = got.filter(func(x): return x.get("kind") == "dread")
+	check(e.size() == 1 and _d4_at(e[0], Vector2i(1, 0)) and e[0].get("color") is Color, "D4: plan of a Dread is one 'dread' entry at the town (1, 0) (got %s)" % [got])
+	check(got.any(func(x): return x.get("text") == "flees" and x.get("kind") in ["dread", "text"]), "D4: the Dread's plan says 'flees' (got %s)" % [got])
+	check(got.any(func(x): return x.get("kind") == "text" and x.get("text") == "Town 0 leaves!"), "D4: the Dread's plan shows 'Town 0 leaves!' (got %s)" % [got])
+
+	# regrow: scars on (1, 0) and its neighbour (2, 0), and on (3, 0) beside (2, 0) only; spare meadows so the scars don't lose
+	var rows := {Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW, Vector2i(2, 0): T.MEADOW, Vector2i(1, 1): T.MEADOW, Vector2i(3, 0): T.MEADOW}
+	for q in range(-7, -4):
+		for r in [0, 1]:
+			rows[Vector2i(q, r)] = T.MEADOW
+	var rg := _d2a_tiny(rows)
+	rg.roots[Vector2i(0, 0)] = true
+	for c in [Vector2i(1, 0), Vector2i(2, 0), Vector2i(3, 0)]:
+		rg.map.surface[c] = MapData.Surface.SCARRED
+	got = _d2b_run(_d2b_ready(rg, ["regrow"]), {"type": "power", "id": "regrow", "target": Vector2i(1, 0)}, "D4")
+	e = got.filter(func(x): return x.get("kind") == "regrow")
+	check(e.size() == 1 and e[0].get("hexes") == [Vector2i(1, 0), Vector2i(2, 0)] and e[0].get("text") == "" and e[0].get("color") is Color,
+		"D4: plan of a Regrow is one 'regrow' entry over the regrown (1, 0), (2, 0), sorted, with no text (got %s)" % [got])
+	check(not got.any(func(x): return str(x.get("text")).begins_with("−")), "D4: a Regrow costs no town resolve in its plan (got %s)" % [got])
+
+	# windseed: a root on (1, 0)
+	var ws := _d2a_tiny({Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW})
+	ws.roots[Vector2i(0, 0)] = true
+	got = _d2b_run(_d2b_ready(ws, ["windseed"]), {"type": "power", "id": "windseed", "target": Vector2i(1, 0)}, "D4")
+	e = got.filter(func(x): return x.get("kind") == "windseed")
+	check(e.size() == 1 and _d4_at(e[0], Vector2i(1, 0)) and e[0].get("text") == "" and e[0].get("color") is Color,
+		"D4: plan of a Windseed is one 'windseed' entry at the target (1, 0), no text (got %s)" % [got])
+
+
+# play(): each new kind adds its own tagged parts besides one flash, no SphereMesh; nothing after 2.6 s
+func _d4_play(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		var tm = board.terrain
+		var flat := _lv_flat(tm, m)
+		var c: Vector2i = flat[0] if not flat.is_empty() else Vector2i.ZERO
+		for kind in D4_NEW:
+			await _ce_settle()
+			fx.play(_ce_entry(kind, c), tm, false)
+			var tagged: Array = fx.get_children().filter(func(n): return n.get_meta("part", "") != "")
+			var own: Array = tagged.filter(func(n): return n.get_meta("part", "") != "flash")
+			check(not own.is_empty(), "D4: play %s adds its own tagged parts besides the flash (parts %s)" % [kind, tagged.map(func(n): return n.get_meta("part", ""))])
+			check(_cast_parts(fx, "flash").size() == 1, "D4: play %s casts one flash (%d)" % [kind, _cast_parts(fx, "flash").size()])
+			var balls := _rf_tree(fx).filter(func(n): return n is CPUParticles3D and n.mesh is SphereMesh)
+			check(balls.is_empty(), "D4: play %s uses no SphereMesh particles (%d)" % [kind, balls.size()])
+			_cast_step(2.6, 0.05)
+			await process_frame
+			await process_frame
+			check(fx.get_child_count() == 0, "D4: play %s leaves nothing 2.6 s after the play (%d children)" % [kind, fx.get_child_count()])
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+# review: a Wisp entry with no old target (hexes empty) still plays, from and to its hex
+func _d4_play_short(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		var e := _ce_entry("wisp", Vector2i.ZERO)
+		e.hexes = []
+		fx.play(e, board.terrain, false)
+		check(fx.get_children().any(func(n): return n.get_meta("part", "") == "wisp"), "D4 review: a Wisp entry with empty hexes still plays its light")
+		_cast_step(2.6, 0.05)
+		await process_frame
+		await process_frame
+		check(fx.get_child_count() == 0, "D4 review: ...and leaves nothing after 2.6 s (%d)" % fx.get_child_count())
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+# Wisp's targets: show_targets(hexes, terrain, names) labels each ring with its name ("town N"); without names, no labels
+func _d4_markers(board) -> void:
+	var takes := (MarkerView as Script).get_script_method_list().any(func(f): return f.name == "show_targets" and f.args.size() >= 3)
+	check(takes, "D4: MarkerView.show_targets(hexes, terrain, names) takes the names")
+	var a := Vector2i(0, 0)
+	var b := Vector2i(2, 0)
+	var hexes: Array[Vector2i] = [a, b]
+	var mv = MarkerView.new()
+	mv.show_targets(hexes, board.terrain)
+	var labels: Array = mv.get_children().filter(func(n): return n is Label3D)
+	var rings: Array = mv.get_children().filter(func(n): return n is MeshInstance3D)
+	check(labels.is_empty() and rings.size() == 2, "D4: show_targets without names: two rings, no labels (labels %d, rings %d)" % [labels.size(), rings.size()])
+	mv.clear()
+	if takes:
+		mv.call("show_targets", hexes, board.terrain, {a: "town 0", b: "town 1"})
+		labels = mv.get_children().filter(func(n): return n is Label3D)
+		rings = mv.get_children().filter(func(n): return n is MeshInstance3D)
+		var texts: Array = labels.map(func(l): return l.text)
+		texts.sort()
+		check(texts == ["town 0", "town 1"], "D4: show_targets with names labels the rings 'town 0' and 'town 1' (got %s)" % [texts])
+		check(rings.size() == 2, "D4: show_targets with names still draws two rings (%d)" % rings.size())
+		for l in labels:
+			var want: Vector2i = a if l.text == "town 0" else b
+			var other: Vector2i = b if want == a else a
+			var p := Vector2(l.position.x, l.position.z)
+			var pw := Vector2(Hex.to_world(want).x, Hex.to_world(want).z)
+			var po := Vector2(Hex.to_world(other).x, Hex.to_world(other).z)
+			check(p.distance_to(pw) < p.distance_to(po), "D4: the '%s' label sits over its ring %s (at %s)" % [l.text, want, l.position])
+	mv.free()
+
+
+# --- D5: Quake, Squall, Wellspring: cards, art, plan, play; difficulty on the select panel (research/plans/draft-d5.md) ---
+# (each kind's cue: SND_EFFECT; the card table: AB_IDS, CA_ELEMENT, D1B_SNAP)
+
+const D5_NEW := ["quake", "squall", "wellspring"]
+const D5_TYPE := {"quake": "ANY LAND", "squall": "A LANDING", "wellspring": "A ROOT BY A RIVER"}
+const D5_DIFFICULTIES := ["easy", "medium", "tricky"]
+
+
+func _test_d5_view(board) -> void:
+	await _d5_cards()
+	_d5_art()
+	_d5_plan()
+	await _d5_play(board)
+	await _d5_play_short(board)
+	_d5_review()
+	await _d5_difficulty()
+
+
+# cards: in IDS and CARDS with their elements and type lines; card() fills Quake's and Wellspring's numbers; no placeholder left
+# in any card; the text fits
+func _d5_cards() -> void:
+	var consts: Dictionary = (HudR as Script).get_script_constant_map()
+	var cards: Variant = consts.get("CARDS")
+	for id in D5_NEW:
+		check(id in consts.get("IDS", []), "D5: Hud.IDS has %s (got %s)" % [id, consts.get("IDS")])
+		var row: Variant = cards.get(id) if cards is Dictionary else null
+		check(row is Dictionary and row.get("element") == CA_ELEMENT[id], "D5: Hud.CARDS.%s.element is %s (got %s)" % [id, CA_ELEMENT[id], row])
+	var s: GameState = Rules.new_game(7)
+	var rc: Dictionary = (Rules as Script).get_script_constant_map()
+	for id in D5_NEW:
+		if _ab_known(HudR, id):
+			var c: Dictionary = HudR.card(s, id)
+			check(D5_TYPE[id] in c.type, "D5: %s's type line has '%s' (got '%s')" % [id, D5_TYPE[id], c.type])
+	if _ab_known(HudR, "quake"):
+		var t: String = HudR.card(s, "quake").text
+		var r: Variant = rc.get("QUAKE_RANGE")
+		check(r == 2 and ("[b]%s[/b]" % r) in t and "1 resolve" in t, "D5: Quake's text names QUAKE_RANGE (2) and '1 resolve' (QUAKE_RANGE %s, got '%s')" % [r, t])
+	if _ab_known(HudR, "wellspring"):
+		var t: String = HudR.card(s, "wellspring").text
+		check("3 energy" in t and "Once a turn" in t, "D5: Wellspring's text names '3 energy' and 'Once a turn' (got '%s')" % t)
+	for id in consts.get("IDS", []):
+		if _ab_known(HudR, id):
+			var c: Dictionary = HudR.card(s, id)
+			check(not "{" in c.text and not "{" in c.type, "D5: card(s, %s) has no placeholder left (got '%s', '%s')" % [id, c.type, c.text])
+	var hud = HudR.new()
+	root.add_child(hud)
+	var g := Game.new()
+	g.start(7)
+	hud.show_game(g)
+	await process_frame
+	for id in D5_NEW:
+		var b: Variant = hud.cards.get(id)
+		var text: Variant = b.get_node_or_null("Text") if b is Node else null
+		check(text is RichTextLabel, "D5: the %s card has its rules text" % id)
+		if text is RichTextLabel:
+			check(text.get_content_height() <= text.size.y, "D5: %s's rules text fits its box (%d > %d)" % [id, text.get_content_height(), text.size.y])
+	hud.queue_free()
+	await process_frame
+
+
+# art: each new card for each spirit, 528x416, mipmaps on
+func _d5_art() -> void:
+	for id in D5_NEW:
+		for sp in D2A_SPIRITS:
+			var path := "res://assets/cards/%s/%s.png" % [sp, id]
+			check(ResourceLoader.exists(path), "D5: %s exists" % path)
+			if ResourceLoader.exists(path):
+				var tex: Texture2D = load(path)
+				check(tex != null and tex.get_size() == Vector2(528, 416), "D5: %s is 528x416 (got %s)" % [path, tex.get_size() if tex else null])
+			var imp := FileAccess.get_file_as_string(path + ".import")
+			check("mipmaps/generate=true" in imp, "D5: %s.import has mipmaps/generate=true" % path)
+
+
+# plan(): quake at the target over the hit towns' homes in id order; squall from the old landing hex to the new, "blown away";
+# wellspring at the root, "+3 energy"
+func _d5_plan() -> void:
+	for id in D5_NEW:
+		if not Rules.POWERS.has(id):
+			check(false, "D5: plan: Rules.POWERS has %s" % id)
+			return
+	# quake on (1, 0): town 0 at (3, 0) and town 1 at (-1, 0), both 2 away, are hit; town 2 at (4, 0), 3 away, isn't
+	var rows := {}
+	for q in range(-2, 5):
+		rows[Vector2i(q, 0)] = T.MEADOW
+	rows[Vector2i(0, 0)] = T.FOREST
+	var qk := _d2a_tiny(rows)
+	qk.roots[Vector2i(0, 0)] = true
+	for h in [Vector2i(3, 0), Vector2i(-1, 0), Vector2i(4, 0)]:
+		Rules.new_town(qk, h)
+	var got := _d2b_run(_d2b_ready(qk, ["quake"]), {"type": "power", "id": "quake", "target": Vector2i(1, 0)}, "D5")
+	var e: Array = got.filter(func(x): return x.get("kind") == "quake")
+	check(e.size() == 1 and e[0].get("hex") == Vector2i(1, 0) and e[0].get("hexes") == [Vector2i(3, 0), Vector2i(-1, 0)] and e[0].get("color") is Color,
+		"D5: plan of a Quake is one 'quake' entry at the target (1, 0) over the hit towns' homes in id order, (3, 0) then (-1, 0) (got %s)" % [got])
+
+	# squall: the landing on (2, 0) is blown to (6, 0), the meadow farthest from the root
+	rows = {}
+	for q in range(0, 7):
+		rows[Vector2i(q, 0)] = T.MEADOW
+	rows[Vector2i(0, 0)] = T.FOREST
+	var sq := _d2a_tiny(rows)
+	sq.roots[Vector2i(0, 0)] = true
+	sq.landings.append({"hex": Vector2i(2, 0)})
+	got = _d2b_run(_d2b_ready(sq, ["squall"]), {"type": "power", "id": "squall", "target": Vector2i(2, 0)}, "D5")
+	e = got.filter(func(x): return x.get("kind") == "squall")
+	check(e.size() == 1 and e[0].get("hexes") == [Vector2i(2, 0), Vector2i(6, 0)] and e[0].get("color") is Color,
+		"D5: plan of a Squall is one 'squall' entry from the old landing hex (2, 0) to the new (6, 0) (got %s)" % [got])
+	check(got.any(func(x): return x.get("kind") == "text" and x.get("text") == "blown away"), "D5: the Squall's plan has a text entry 'blown away' (got %s)" % [got])
+
+	# wellspring on the root (0, 0), a river on its edge with (0, -1)
+	var ws := _d2a_tiny({Vector2i(0, 0): T.FOREST, Vector2i(1, 0): T.MEADOW})
+	ws.roots[Vector2i(0, 0)] = true
+	ws.map.rivers.edges[Hex.edge_between(Vector2i(0, 0), Vector2i(0, -1))] = 0
+	got = _d2b_run(_d2b_ready(ws, ["wellspring"]), {"type": "power", "id": "wellspring", "target": Vector2i(0, 0)}, "D5")
+	e = got.filter(func(x): return x.get("kind") == "wellspring")
+	check(e.size() == 1 and _d4_at(e[0], Vector2i(0, 0)) and e[0].get("color") is Color, "D5: plan of a Wellspring is one 'wellspring' entry at the root (0, 0) (got %s)" % [got])
+	check(got.any(func(x): return x.get("kind") == "text" and x.get("text") == "+3 energy"), "D5: the Wellspring's plan has a text entry '+3 energy' (got %s)" % [got])
+
+
+# play(): each new kind adds its own tagged parts besides one flash, no SphereMesh; nothing after 2.6 s
+func _d5_play(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		var tm = board.terrain
+		var flat := _lv_flat(tm, m)
+		var c: Vector2i = flat[0] if not flat.is_empty() else Vector2i.ZERO
+		for kind in D5_NEW:
+			await _ce_settle()
+			fx.play(_ce_entry(kind, c), tm, false)
+			var tagged: Array = fx.get_children().filter(func(n): return n.get_meta("part", "") != "")
+			var own: Array = tagged.filter(func(n): return n.get_meta("part", "") != "flash")
+			check(not own.is_empty(), "D5: play %s adds its own tagged parts besides the flash (parts %s)" % [kind, tagged.map(func(n): return n.get_meta("part", ""))])
+			check(_cast_parts(fx, "flash").size() == 1, "D5: play %s casts one flash (%d)" % [kind, _cast_parts(fx, "flash").size()])
+			var balls := _rf_tree(fx).filter(func(n): return n is CPUParticles3D and n.mesh is SphereMesh)
+			check(balls.is_empty(), "D5: play %s uses no SphereMesh particles (%d)" % [kind, balls.size()])
+			_cast_step(2.6, 0.05)
+			await process_frame
+			await process_frame
+			check(fx.get_child_count() == 0, "D5: play %s leaves nothing 2.6 s after the play (%d children)" % [kind, fx.get_child_count()])
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+# play() with empty hexes (a Quake that hits no town, a Squall entry with no path): still plays its own parts, leaves nothing
+# review: a used Wellspring keeps its cost on the card; a Cairn Quake's plan lists only the towns Quake itself hit
+func _d5_review() -> void:
+	var done := [false, false]
+	for sd in 40:
+		var g := Game.new()
+		g.start_playtest(sd)
+		if not g.act({"type": "growth", "option": "gather"}):
+			continue
+		var ws := Rules.targets(g.state, {"type": "power", "id": "wellspring"})
+		if not done[0] and not ws.is_empty() and g.act({"type": "power", "id": "wellspring", "target": ws[0]}):
+			var c: Dictionary = HudR.card(g.state, "wellspring")
+			check(c.cost == Rules.POWERS.wellspring.cost and c.reason == "once a turn", "D5 review: a used Wellspring shows cost %d, 'once a turn' (got %d, '%s')" % [Rules.POWERS.wellspring.cost, c.cost, c.reason])
+			done[0] = true
+		var s: GameState = g.state
+		s.spirit = "cairn"
+		for t in Rules.targets(s, {"type": "power", "id": "quake"}):
+			var near: Array = s.towns.filter(func(x): return x.alive and Hex.distance(x.home, t) <= Rules.QUAKE_RANGE)
+			if done[1] or near.size() < 2 or Hex.distance(near[0].home, near[1].home) > Rules.AFTERSHOCK_RANGE:
+				continue
+			near[0].resolve = 1
+			near[1].resolve = 2
+			var b := s.clone()
+			var a := s.clone()
+			Rules.apply(a, {"type": "power", "id": "quake", "target": t})
+			var q: Array = load(CE_PATH).plan(b, a, {"type": "power", "id": "quake", "target": t}).filter(func(e): return e.kind == "quake")
+			check(q.size() == 1 and q[0].hexes == [near[0].home], "D5 review: Cairn Quake where Aftershock breaks town %d first: the quake entry lists only %s (got %s)" % [near[1].id, near[0].home, q[0].hexes if q.size() == 1 else q])
+			done[1] = true
+		if done[0] and done[1]:
+			break
+	check(done[0] and done[1], "D5 review fixtures found (%s)" % [done])
+
+
+func _d5_play_short(board) -> void:
+	var m := MapData.generate(7, 9)
+	board.build(m)
+	root.add_child(board)
+	await process_frame
+	var fx: Variant = _ce_view()
+	if fx != null:
+		for kind in D5_NEW:
+			await _ce_settle()
+			var e := _ce_entry(kind, Vector2i.ZERO)
+			e.hexes = []
+			fx.play(e, board.terrain, false)
+			var own: Array = fx.get_children().filter(func(n): return not n.get_meta("part", "") in ["", "flash"])
+			check(not own.is_empty(), "D5: a %s entry with empty hexes still plays its own parts" % kind)
+			_cast_step(2.6, 0.05)
+			await process_frame
+			await process_frame
+			check(fx.get_child_count() == 0, "D5: ...and the %s leaves nothing after 2.6 s (%d)" % [kind, fx.get_child_count()])
+		fx.queue_free()
+	await _ce_settle()
+	root.remove_child(board)
+
+
+# difficulty: Hud.SPIRITS[id].difficulty is easy, medium or tricky; the select panel's card shows "DIFFICULTY" and it in upper case
+func _d5_difficulty() -> void:
+	var tab: Variant = (HudR as Script).get_script_constant_map().get("SPIRITS")
+	for id in D2A_SPIRITS:
+		var row: Variant = tab.get(id) if tab is Dictionary else null
+		var d: Variant = row.get("difficulty") if row is Dictionary else null
+		check(d in D5_DIFFICULTIES, "D5: Hud.SPIRITS.%s.difficulty is one of %s (got %s)" % [id, D5_DIFFICULTIES, d])
+	var menu: Variant = load(MENU_PATH).new()
+	root.add_child(menu)
+	await process_frame
+	if menu.has_method("show_select") and menu.get("spirit_cards") is Dictionary:
+		for id in D2A_SPIRITS:
+			menu.show_select(id)
+			await process_frame
+			var card: Variant = menu.spirit_cards.get(id)
+			var texts: Array = card.find_children("*", "Label", true, false).map(func(l): return l.text) if card is Node else []
+			var all := " | ".join(texts)
+			var d: Variant = tab.get(id, {}).get("difficulty") if tab is Dictionary else null
+			check("DIFFICULTY" in all, "D5: the select panel's %s card shows 'DIFFICULTY' (labels %s)" % [id, texts])
+			check(d is String and d != "" and d.to_upper() in all, "D5: the select panel's %s card shows its difficulty %s in upper case (labels %s)" % [id, str(d).to_upper(), texts])
+	menu.queue_free()
+	await process_frame
