@@ -68,6 +68,7 @@ var _skip := false  # finish the settlers' turn at once
 var _abandon := false  # the turn is finished only to start another game: no closing sound
 var _landings: Array[Dictionary] = []  # cards still in flight: {tw, changed}
 
+@onready var _tabletop_specular: float = $Sun.light_specular
 @onready var board = $Board
 @onready var rig = $CameraRig
 @onready var cam: Camera3D = $CameraRig/Camera3D
@@ -92,8 +93,24 @@ func _ready() -> void:
 	add_child(island_panel)
 	island_panel.menu = menu
 	island_panel.player = profile
+	menu.player = profile
+	menu.records.connect(func(): island_panel.show_records(profile))
+	menu.settings.connect(func(): island_panel.show_preferences(_music, _sfx, _muted, _speed, _reduced))
+	island_panel.preferences.connect(func(music, sfx, muted, speed, reduced):
+		_muted = muted
+		_music = music
+		_sfx = sfx
+		sound.set_levels(music, sfx, muted)
+		hud.show_levels(music, sfx, muted)
+		hud.show_settings(speed, reduced)
+		_settings(speed, reduced))
+	island_panel.visibility_changed.connect(func():
+		menu.visible = not island_panel.visible
+		if menu.visible:
+			menu.restore_focus())
+	menu.expedition.connect(func(): _open_setup(1))
 	menu.journal.connect(func(): island_panel.show_journal(profile))
-	menu.awakening.connect(func(): island_panel.configure(menu.selected, _seed, profile.unlocked(menu.selected), profile.mastery(menu.selected)))
+	menu.awakening.connect(func(): _open_setup(0))
 	island_panel.launch.connect(func(config, island): _begin_spirit(island_panel.chosen, config, island))
 	island_panel.home.connect(_to_menu)
 	hud.evolve_button.pressed.connect(func():
@@ -139,11 +156,11 @@ func _ready() -> void:
 	hud.levels_changed.connect(_levels)
 	var cf := ConfigFile.new()
 	if cf.load(SETTINGS) == OK:
-		_speed = clampi(int(cf.get_value("playback", "speed", 0)), 0, Hud.SPEEDS.size() - 1)
-		_reduced = bool(cf.get_value("playback", "reduced_motion", false))
-		_music = clampf(float(cf.get_value("audio", "music", _music)), 0.0, 1.0)
-		_sfx = clampf(float(cf.get_value("audio", "sfx", _sfx)), 0.0, 1.0)
-		_muted = bool(cf.get_value("audio", "muted", false))
+		_speed = int(clampf(_number(cf, "playback", "speed", 0), 0, Hud.SPEEDS.size() - 1))
+		_reduced = _number(cf, "playback", "reduced_motion", 0) != 0
+		_music = clampf(_number(cf, "audio", "music", _music), 0.0, 1.0)
+		_sfx = clampf(_number(cf, "audio", "sfx", _sfx), 0.0, 1.0)
+		_muted = _number(cf, "audio", "muted", 0) != 0
 		var sp: Variant = cf.get_value("game", "spirit", "moss")
 		_saved_spirit = sp if sp is String and Rules.SPIRITS.has(sp) else "moss"
 	if save_path != "":
@@ -157,8 +174,9 @@ func _ready() -> void:
 				_spirit = a.trim_prefix("--spirit=")
 			else:
 				push_warning("--spirit: no spirit %s (%s)" % [a.trim_prefix("--spirit="), Rules.SPIRITS.keys()])
+	menu.reduced = _reduced
 	hud.show_settings(_speed, _reduced)
-	hud.show_levels(_music, _sfx)
+	hud.show_levels(_music, _sfx, _muted)
 	sound.set_levels(_music, _sfx, _muted)
 	for l in [info, help]:
 		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
@@ -250,6 +268,8 @@ func _start_game(seed: int, playtest := false, spirit := "moss", setup := {}, pr
 
 ## Shows game `g` (new or loaded): builds its board and the HUD.
 func _begin(g: Game, practice := false) -> void:
+	rig.leave_title()
+	$Sun.light_specular = _tabletop_specular
 	_flush_landings()
 	effects.clear()
 	linger.clear()
@@ -423,6 +443,8 @@ func _skip_playback() -> void:
 
 
 func _settings(speed: int, reduced: bool) -> void:
+	menu.reduced = reduced
+	menu.backdrop.still = reduced
 	_speed = speed
 	_reduced = reduced
 	if game != null:
@@ -440,6 +462,12 @@ func _levels(music: float, sfx: float) -> void:
 	_sfx = sfx
 	sound.set_levels(_music, _sfx, _muted)
 	_save_settings()
+
+
+## A settings.cfg number or flag; the fallback for any other type (a hand-edited file) or NaN.
+static func _number(cf: ConfigFile, section: String, key: String, fallback: float) -> float:
+	var v: Variant = cf.get_value(section, key, fallback)
+	return float(v) if (v is bool or v is int or v is float) and not is_nan(float(v)) else fallback
 
 
 func _save_settings() -> void:
@@ -464,6 +492,11 @@ func _undo() -> void:
 
 
 ## New game: choose a spirit first (Begin starts it).
+func _open_setup(length_index: int) -> void:
+	var id: String = menu.selected if menu.select_visible() else _spirit
+	island_panel.configure(id, _seed, profile.unlocked(id), profile.mastery(id), length_index)
+
+
 func _new_game() -> void:
 	menu.show_select(_classic_spirit())
 
@@ -506,7 +539,20 @@ func _load_game() -> void:
 
 ## The main menu over the island; the island screen's own labels hide under it.
 func _show_menu(note := "") -> void:
-	menu.show_main(_has_save(), note)
+	# Dawn supplies its own reflection. The tabletop sun otherwise sweeps a
+	# second, disconnected specular hotspot across the water during orbit.
+	$Sun.light_specular = 0.0
+	rig.present(map.terrain)
+	var caption := ""
+	if _has_save():
+		# The full move replay and validation belong to Load, not the title screen.
+		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_path))
+		if data is Dictionary and data.get("spirit") is String and data.get("turn") is float:
+			var setup: Variant = data.get("setup", {})
+			if setup is Dictionary and (Rules.SPIRITS.has(data.spirit) or Rules.A.EXTRA.has(data.spirit)):
+				var mode := "Classic" if setup.is_empty() else ("Expedition" if setup.has("voyage") else "Awakening")
+				caption = "%s   /   %s   /   Turn %d" % [data.spirit.capitalize(), mode, data.turn]
+	menu.show_main(_has_save(), note, caption)
 	info.visible = false
 	help.visible = false
 
@@ -521,6 +567,8 @@ func _to_menu() -> void:
 		_abandon = true
 		_skip_playback()
 	_flush_landings()
+	if not _test_run:
+		_seed = randi_range(1, 99999)  # a game started from the menu gets a new island
 	_generate(_seed)
 	_show_menu()
 
@@ -558,8 +606,10 @@ func _saving() -> bool:
 
 
 func _process(dt: float) -> void:
-	if menu.main_visible() or menu.select_visible():
-		rig.turn(MENU_SPIN * dt)
+	if rig.presenting and menu.visible and menu.main_visible():
+		if not _reduced:
+			rig.orbit += MENU_SPIN * dt * 0.54
+		rig.compose(menu.backdrop.clock, _reduced)
 
 
 ## Refreshes the hexes the last call changed, the markers and the label.
@@ -667,7 +717,7 @@ func _unhandled_input(e: InputEvent) -> void:
 					_show_menu()  # back to the main menu
 			else:
 				_key(e.keycode)
-				if menu.main_visible():
+				if menu.main_visible() and e.keycode == KEY_R:
 					_show_menu()  # R makes a new island: its labels stay hidden under the menu
 		return
 	if e is InputEventMouseMotion:
@@ -719,6 +769,7 @@ func _key(k: Key) -> void:
 		KEY_M:
 			_muted = not _muted
 			sound.set_levels(_music, _sfx, _muted)
+			hud.show_levels(_music, _sfx, _muted)
 			_save_settings()
 		KEY_N:
 			_start_game(_seed, false, _spirit if game != null else _classic_spirit(), game.state.setup if game != null else {})

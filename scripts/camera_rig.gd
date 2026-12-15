@@ -22,6 +22,8 @@ func _ready() -> void:
 
 
 func _process(dt: float) -> void:
+	if presenting:
+		return
 	var move := Vector2(
 		_key(KEY_D, KEY_RIGHT) - _key(KEY_A, KEY_LEFT),
 		_key(KEY_S, KEY_DOWN) - _key(KEY_W, KEY_UP))
@@ -35,6 +37,8 @@ func _process(dt: float) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	if presenting:
+		return
 	if e is InputEventMouseButton and e.pressed:
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_zoom_by(0.9)
@@ -89,3 +93,48 @@ func _apply() -> void:
 		attr.dof_blur_far_transition = _zoom
 		attr.dof_blur_near_distance = _zoom * 0.6
 		attr.dof_blur_near_transition = _zoom * 0.3
+
+# Menu-only camera pose. The interactive camera's pan, pitch and zoom stay intact.
+var presenting := false
+var orbit := 0.0
+var coast_radius := 0.0
+var coast_center := Vector3.ZERO
+
+func present(terrain: Dictionary) -> void:
+	var hex = preload("res://scripts/hex.gd")
+	var ocean := preload("res://scripts/island.gd").T.OCEAN
+	var land := PackedVector3Array()
+	coast_center = Vector3.ZERO
+	for cell in terrain:
+		if terrain[cell] != ocean:
+			var p: Vector3 = hex.to_world(cell)
+			coast_center += p
+			land.append(p)
+	coast_center /= max(land.size(), 1)
+	coast_radius = 1.0
+	for point in land:
+		coast_radius = maxf(coast_radius, point.distance_to(coast_center) + 1.2)
+	presenting = true
+	orbit = 0.0
+	compose(0, true)
+
+func compose(time: float, still: bool) -> void:
+	var aspect := get_viewport().get_visible_rect().size.aspect()
+	var lens := tan(deg_to_rad(cam.fov / 2.0))
+	var distance := maxf(29.0, coast_radius * (1.05 + 3.42 / aspect))
+	var arrival := 0.0 if still else exp(-time*1.22)
+	distance *= 1.0 + 0.14*arrival
+	var pitch := deg_to_rad(19.0 + 2.0*arrival)
+	var orientation := Basis(Vector3.UP, 0.48 + orbit) * Basis(Vector3.RIGHT,-pitch)
+	var target := coast_center - orientation.x * (0.323 * aspect * lens * distance)
+	target += orientation.y * (0.16 * lens * distance)
+	cam.global_transform = Transform3D(orientation,target + orientation.z * distance)
+	var attr := cam.attributes as CameraAttributesPractical
+	if attr:
+		attr.dof_blur_far_distance = distance * 1.55
+		attr.dof_blur_near_distance = distance * 0.44
+
+func leave_title() -> void:
+	if presenting:
+		presenting = false
+		_apply()

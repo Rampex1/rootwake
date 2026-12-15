@@ -54,11 +54,11 @@ const CARDS := {
 ## {damage} are filled from the trait's numbers in Rules (trait_text).
 const SPIRITS := {
 	"moss": {"name": "Moss", "epithet": "the old forest", "trait": "Deep roots",
-		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves."},
+		"text": "Settlers can't clear forest you're rooted in.", "plays": "Hold the woods, slow the clearing, outlast the waves.", "difficulty": "tricky"},
 	"tide": {"name": "Tide", "epithet": "the rivers and the shore", "trait": "River reach",
-		"text": "Your powers reach a hex by a river up to {reach} from a root.", "plays": "Strike far along the rivers; meet settlers at the shore."},
+		"text": "Your powers reach a hex by a river up to {reach} from a root.", "plays": "Strike far along the rivers; meet settlers at the shore.", "difficulty": "medium"},
 	"cairn": {"name": "Cairn", "epithet": "the stone beneath", "trait": "Aftershock",
-		"text": "When a town leaves, every town within {range} loses {damage} resolve, and that can chain.", "plays": "Line them up, break one town and topple its neighbours."},
+		"text": "When a town leaves, every town within {range} loses {damage} resolve, and that can chain.", "plays": "Line them up, break one town and topple its neighbours.", "difficulty": "easy"},
 }
 const INK := {  # element -> [type line, footer number]
 	"growth": [Color("e9e2c0"), Color("c9b98a")], "stone": [Color("ecdccb"), Color("b8aa9a")],
@@ -625,7 +625,9 @@ func show_settings(speed: int, reduced: bool) -> void:
 
 
 ## Shows the volume levels without emitting levels_changed.
-func show_levels(music: float, sfx: float) -> void:
+func show_levels(music: float, sfx: float, muted := false) -> void:
+	for sl in [music_slider, sound_slider]:
+		sl.get_parent().modulate.a = 0.4 if muted else 1.0  # dimmed while M has silenced everything
 	music_slider.set_value_no_signal(music)
 	sound_slider.set_value_no_signal(sfx)
 
@@ -821,6 +823,12 @@ func _build_face(parent: Control, id: String) -> void:
 	for n in parent.get_children():
 		if n is Control:
 			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+## Until an unlockable spirit has its own set, borrow its Classic mentor's figure.
+static func card_art(spirit: String, id: String) -> Texture2D:
+	var figure: String = Rules.A.EXTRA.get(spirit, {}).get("requires", spirit)
+	return load("res://assets/cards/%s/%s.png" % [figure, id])
 
 
 ## Puts card id's element on a face: its frame, number and inks.
